@@ -78,6 +78,7 @@ boolean inReader = false;
 int focusIdx = 0, para = 0, sent = 0, tab = 1;
 Article art;
 String currentExplanation = "";
+boolean explanationDone = false;
 int generation = 0;
 long okDownAt = 0;
 int currentSpanStart = 0;
@@ -143,9 +144,9 @@ while (keys.hasNext()) {
 String k = keys.next();
 JSONObject v = byKey.getJSONObject(k);
 samples.put(id + "|" + k,
-"\n" + v.optString("translation")
-+ "\n\n" + v.optString("dissection")
-+ "\n\n" + v.optString("expansion"));
+"\u3010翻译\u3011\n" + v.optString("translation")
++ "\n\u3010拆解\u3011\n" + v.optString("dissection")
++ "\n\u3010扩展\u3011\n" + v.optString("expansion"));
 }
 }
 } catch (Exception ignored) {}
@@ -307,7 +308,7 @@ renderPara(true);
 }
 
 String cacheKey(int p, int s) {
-return art.id + "|" + p + ":" + s + "|" + Config.DEFAULT_MODEL;
+return art.id + "|" + p + ":" + s + "|" + Config.DEFAULT_MODEL + "|v2";
 }
 String markKey(int p, int s) { return art.id + "|" + p + ":" + s;}
 
@@ -363,9 +364,10 @@ rightScroll.scrollTo(0, 0);
 
 String sectionOf(String full, int which) {
 if (full == null || full.isEmpty()) return "";
-String[] markers = {"", "", ""};
+full = full.replace("**", "").replaceAll("(?m)^\\s*(翻译|拆解|扩展)[:：]\\s*", "\u3010$1\u3011\\n");
+String[] markers = {"\u3010翻译\u3011", "\u3010拆解\u3011", "\u3010扩展\u3011"};
 int start = full.indexOf(markers[which]);
-if (start < 0) return which == 1? full.trim(): "（这一部分还没生成）";
+if (start < 0) return !explanationDone ? "生成中…" : (which == 1 ? full.trim() : "（这一部分还没生成）");
 start += markers[which].length();
 int end = full.length();
 for (String m: markers) {
@@ -381,6 +383,7 @@ void scheduleExplain() {
 final int gen = ++generation;
 client.cancel();
 currentExplanation = "";
+explanationDone = false;
 statusText.setText("");
 renderTabs();
 // Debounce: only explain the sentence the user settles on.
@@ -394,21 +397,21 @@ io.execute(() -> {
 String cached = cache.get(key);
 if (cached!= null) {
 ui.post(() -> { if (gen == generation) {
-currentExplanation = cached; statusText.setText("已缓存"); renderTabs();
+currentExplanation = cached; explanationDone = true; statusText.setText("已缓存"); renderTabs();
 }});
 return;
 }
 String sample = samples.get(art.id + "|" + p + ":" + s);
 if (sample!= null && Config.DEFAULT_BASE_URL.isEmpty()) {
 ui.post(() -> { if (gen == generation) {
-currentExplanation = sample; statusText.setText("示例拆解"); renderTabs();
+currentExplanation = sample; explanationDone = true; statusText.setText("示例拆解"); renderTabs();
 }});
 return;
 }
 if (Config.DEFAULT_BASE_URL.isEmpty()) {
 ui.post(() -> { if (gen == generation) {
 statusText.setText("等待配置本地 AI 地址");
-currentExplanation = "\n本地 AI 地址还没打进 App。把 Mac 上 Ollama 的地址给我，我改一行默认值重新打包即可。";
+currentExplanation = "\u3010拆解\u3011\n本地 AI 地址还没打进 App。把 Mac 上 Ollama 的地址给我，我改一行默认值重新打包即可。";
 renderTabs();
 }});
 return;
@@ -429,7 +432,7 @@ currentExplanation = full; renderTabs();
 public void onDone(String full) {
 if (!full.trim().isEmpty()) cache.put(key, full);
 ui.post(() -> { if (gen == generation) {
-currentExplanation = full; statusText.setText("本地 AI · " + Config.DEFAULT_MODEL);
+currentExplanation = full; explanationDone = true; statusText.setText("本地 AI · " + Config.DEFAULT_MODEL);
 renderTabs();
 }});
 prefetchNext(p, s);
