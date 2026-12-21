@@ -59,6 +59,7 @@ try {
 JSONObject body = new JSONObject();
 body.put("model", Config.DEFAULT_MODEL);
 body.put("stream", true);
+            body.put("think", false);
 body.put("keep_alive", Config.KEEP_ALIVE);
 JSONArray msgs = new JSONArray();
 msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt()));
