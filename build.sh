@@ -27,7 +27,9 @@ find app/src/main/java -name '*.java' > "$WORK/sources.txt"
 # shellcheck disable=SC2046
 "$BT/d8" --min-api 26 --lib "$ANDROID_JAR" --output "$WORK/dex" $(find "$WORK/classes" -name '*.class')
 
+"$BT/aapt2" compile --dir app/src/main/res -o "$WORK/res.zip"
 "$BT/aapt2" link -I "$ANDROID_JAR" \
+  "$WORK/res.zip" \
   --manifest app/src/main/AndroidManifest.xml \
   -A app/src/main/assets \
   --min-sdk-version 26 --target-sdk-version 34 \

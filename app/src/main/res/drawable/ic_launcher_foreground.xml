@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Open book with a highlighted sentence line and bookmark: sofa intensive reading -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- left page -->
+    <path android:fillColor="#F2F4F8"
+        android:pathData="M54,34 C46,28 34,26 24,29 L24,76 C34,73 46,75 54,81 Z"/>
+    <!-- right page -->
+    <path android:fillColor="#DCE6F2"
+        android:pathData="M54,34 C62,28 74,26 84,29 L84,76 C74,73 62,75 54,81 Z"/>
+    <!-- spine -->
+    <path android:fillColor="#9AA7BA"
+        android:pathData="M52.6,34 L55.4,34 L55.4,81 L52.6,81 Z"/>
+    <!-- text lines left -->
+    <path android:fillColor="#5E6B80"
+        android:pathData="M30,40 L48,40 L48,43.5 L30,43.5 Z M30,48 L48,48 L48,51.5 L30,51.5 Z M30,64 L44,64 L44,67.5 L30,67.5 Z"/>
+    <!-- highlighted sentence line -->
+    <path android:fillColor="#6EE7C8"
+        android:pathData="M29,54.5 L49,54.5 L49,60.5 L29,60.5 Z"/>
+    <!-- text lines right -->
+    <path android:fillColor="#5E6B80"
+        android:pathData="M60,40 L78,40 L78,43.5 L60,43.5 Z M60,48 L78,48 L78,51.5 L60,51.5 Z M60,56 L74,56 L74,59.5 L60,59.5 Z M60,64 L78,64 L78,67.5 L60,67.5 Z"/>
+    <!-- bookmark ribbon -->
+    <path android:fillColor="#FFB454"
+        android:pathData="M70,22 L79,22 L79,44 L74.5,39.5 L70,44 Z"/>
+</vector>

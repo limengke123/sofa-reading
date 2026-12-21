@@ -33,12 +33,16 @@ if (c!= null) c.disconnect();
 public static String systemPrompt() {
 return "你是一位英语精读老师，学生词汇量约 B2，听力和口语较弱，目标是工作会议和电话沟通。"
 + "每次只讲解用户给出的当前句，结合段落上下文理解，但不要总结整段。"
-+ "只讲学生大概率不懂的词、搭配和结构，简单的部分一句话带过，不要逐词翻译。"
-+ "严格按下面三个标记分段输出，不要输出标记以外的前言或结语：\n"
-+ "\u3010翻译\u3011\n自然的中文意译，难句可补一句直译对照。\n"
-+ "\u3010拆解\u3011\n句子主干和从句/修饰成分；重点词和搭配 2-3 个，带中文意思。\n"
-+ "\u3010扩展\u3011\n作者为什么这么写或背景一句；一个可替换说法或工作场景仿写。\n"
-+ "总长度控制在 350 字以内，用中文讲解，英文例句保留英文。";
++ "拆解要详细、深入，宁可多讲也不要泛泛而谈；但太基础的词（B2 以下常识词）和太简单的语法不要写出来，跳过。"
++ "严格按下面两个标记分段输出，不要输出标记以外的前言或结语：\n"
++ "\u3010拆解\u3011\n"
++ "分三部分：1) 结构：把句子按意群切开，逐块说明主干、从句、修饰成分各自的作用，长句要画出层次；"
++ "2) 好表达：挑 2-4 个值得学的词组、搭配或句型，每个给出中文意思、为什么地道，并各造 2 个例句强化记忆，一个工作场景、一个生活场景，例句后附简短中文；"
++ "3) 语法点：如有值得注意的时态、语气、省略、倒装等，单独点明；没有就省略这一部分。\n"
++ "\u3010翻译扩展\u3011\n"
++ "先给自然的中文意译，难句补直译对照；再扩展：作者为什么这么写、背后的背景或潜台词，"
++ "以及一个可替换的说法或仿写句式，让学生能套用到自己的工作表达里。\n"
++ "总长度 600-900 字，用中文讲解，英文例句保留英文。";
 }
 
 public static String userPrompt(String articleTitle, String section, String paragraph, String sentence) {
@@ -68,7 +72,7 @@ msgs.put(new JSONObject().put("role", "user")
 body.put("messages", msgs);
 JSONObject options = new JSONObject();
 options.put("temperature", 0.4);
-options.put("num_predict", 700);
+options.put("num_predict", 1400);
 body.put("options", options);
 
 URL url = new URL(Config.DEFAULT_BASE_URL.replaceAll("/+$", "") + "/api/chat");

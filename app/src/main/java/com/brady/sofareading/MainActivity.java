@@ -69,13 +69,14 @@ TextToSpeech tts;
 SharedPreferences prefs;
 
 LinearLayout shelfView, readerView, cardsBox;
-TextView footerHints, footerPos, sectionTitle, paraText, statusText, rightText;
+TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText;
+LoadingView loadingView;
 ScrollView paraScroll, rightScroll;
-TextView[] tabViews = new TextView[3];
-static final String[] TABS = {"翻译", "拆解", "扩展"};
+TextView[] tabViews = new TextView[2];
+static final String[] TABS = {"拆解", "翻译·扩展"};
 
 boolean inReader = false;
-int focusIdx = 0, para = 0, sent = 0, tab = 1;
+int focusIdx = 0, para = 0, sent = 0, tab = 0;
 Article art;
 String currentExplanation = "";
 boolean explanationDone = false;
@@ -144,9 +145,8 @@ while (keys.hasNext()) {
 String k = keys.next();
 JSONObject v = byKey.getJSONObject(k);
 samples.put(id + "|" + k,
-"\u3010翻译\u3011\n" + v.optString("translation")
-+ "\n\u3010拆解\u3011\n" + v.optString("dissection")
-+ "\n\u3010扩展\u3011\n" + v.optString("expansion"));
+"\u3010拆解\u3011\n" + v.optString("dissection")
++ "\n\u3010翻译扩展\u3011\n" + v.optString("translation") + "\n\n" + v.optString("expansion"));
 }
 }
 } catch (Exception ignored) {}
@@ -174,17 +174,7 @@ View buildUi() {
 LinearLayout root = new LinearLayout(this);
 root.setOrientation(LinearLayout.VERTICAL);
 root.setBackgroundColor(BG);
-root.setPadding(dp(48), dp(28), dp(48), dp(20));
-
-LinearLayout header = new LinearLayout(this);
-TextView brand = tv("沙发精读 SOFA READING", 15, MUTED);
-brand.setTypeface(Typeface.DEFAULT_BOLD);
-header.addView(brand);
-TextView ai = tv(Config.DEFAULT_BASE_URL.isEmpty()
-? "本地 AI：待配置地址": "本地 AI：" + Config.DEFAULT_MODEL, 14, MUTED);
-ai.setGravity(Gravity.END);
-header.addView(ai, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-root.addView(header);
+root.setPadding(dp(48), dp(24), dp(48), dp(18));
 
 FrameLayout content = new FrameLayout(this);
 root.addView(content, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -232,16 +222,18 @@ LinearLayout right = new LinearLayout(this);
 right.setOrientation(LinearLayout.VERTICAL);
 right.setPadding(dp(28), dp(10), 0, 0);
 LinearLayout tabs = new LinearLayout(this);
-for (int i = 0; i < 3; i++) {
+for (int i = 0; i < 2; i++) {
 tabViews[i] = tv(TABS[i], 18, MUTED);
 tabViews[i].setGravity(Gravity.CENTER);
 tabViews[i].setPadding(dp(18), dp(8), dp(18), dp(8));
 tabs.addView(tabViews[i]);
 }
 right.addView(tabs);
-statusText = tv("", 14, MUTED);
-statusText.setPadding(0, dp(10), 0, dp(6));
-right.addView(statusText);
+loadingView = new LoadingView(this);
+loadingView.setVisibility(View.GONE);
+LinearLayout.LayoutParams loadLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(54), 0);
+loadLp.topMargin = dp(14);
+right.addView(loadingView, loadLp);
 rightScroll = new ScrollView(this);
 rightScroll.setVerticalScrollBarEnabled(false);
 rightText = tv("", 19, Color.parseColor("#DBE3EF"));
@@ -259,6 +251,16 @@ footer.addView(footerHints, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 footerPos = tv("", 15, TEXT);
 footer.addView(footerPos);
 root.addView(footer);
+toastText = tv("", 16, TEXT);
+toastText.setGravity(Gravity.CENTER);
+toastText.setPadding(dp(24), dp(10), dp(24), dp(10));
+toastText.setBackground(bg(PANEL2, dp(999), LINE));
+toastText.setAlpha(0f);
+FrameLayout.LayoutParams toastLp = new FrameLayout.LayoutParams(
+ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+toastLp.bottomMargin = dp(72);
+content.addView(toastText, toastLp);
 return root;
 }
 
@@ -308,42 +310,61 @@ renderPara(true);
 }
 
 String cacheKey(int p, int s) {
-return art.id + "|" + p + ":" + s + "|" + Config.DEFAULT_MODEL + "|v2";
+return art.id + "|" + p + ":" + s + "|" + Config.DEFAULT_MODEL + "|v3";
 }
 String markKey(int p, int s) { return art.id + "|" + p + ":" + s;}
 
 void renderPara(boolean explainNow) {
 Para p = art.paras.get(para);
-sectionTitle.setText(p.section == null || p.section.isEmpty()? art.title: p.section);
+sectionTitle.setText(p.section == null || p.section.isEmpty() ? art.title : p.section);
 SpannableStringBuilder sb = new SpannableStringBuilder();
-for (int i = 0; i < p.sentences.size(); i++) {
+int from = Math.max(0, para - 4);
+int to = Math.min(art.paras.size() - 1, para + 8);
+String lastSection = null;
+for (int pi = from; pi <= to; pi++) {
+Para pp = art.paras.get(pi);
+if (pp.section != null && !pp.section.isEmpty() && !pp.section.equals(lastSection)) {
+lastSection = pp.section;
+int hs = sb.length();
+sb.append(pp.section).append("\n");
+sb.setSpan(new ForegroundColorSpan(ACCENT), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new RelativeSizeSpan(0.82f), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+}
+for (int i = 0; i < pp.sentences.size(); i++) {
 int start = sb.length();
-sb.append(p.sentences.get(i));
+sb.append(pp.sentences.get(i));
 int end = sb.length();
-if (i == sent) {
+boolean current = (pi == para && i == sent);
+boolean past = pi < para || (pi == para && i < sent);
+if (current) {
 currentSpanStart = start;
 sb.setSpan(new ForegroundColorSpan(TEXT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new BackgroundColorSpan(Color.parseColor("#3A2E1A")), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new RelativeSizeSpan(1.07f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-} else {
-sb.setSpan(new ForegroundColorSpan(i < sent? Color.parseColor("#AEB9CC"): DIM),
+sb.setSpan(new BackgroundColorSpan(Color.parseColor("#123B33")), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new RelativeSizeSpan(1.06f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else if (pi == para) {
+sb.setSpan(new ForegroundColorSpan(past ? Color.parseColor("#C3CCDB") : Color.parseColor("#8B97AB")),
 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else {
+sb.setSpan(new ForegroundColorSpan(Color.parseColor("#5E6B80")), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
-if (cache.isMarked(markKey(para, i))) {
+if (cache.isMarked(markKey(pi, i))) {
 sb.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
-if (i < p.sentences.size() - 1) sb.append(" ");
+if (i < pp.sentences.size() - 1) sb.append(" ");
 }
-paraText.setTextSize(p.text.length() < 260? 29: p.text.length() < 520? 25: 22);
+sb.append("\n\n");
+}
+paraText.setTextSize(25);
 paraText.setText(sb);
 paraText.post(() -> {
-if (paraText.getLayout()!= null) {
+if (paraText.getLayout() != null) {
 int line = paraText.getLayout().getLineForOffset(currentSpanStart);
-int y = paraText.getLayout().getLineTop(line) - dp(60);
+int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
-footerHints.setText("↑↓ 上一句/下一句 ←→ 翻译/拆解/扩展 OK 朗读 长按 OK 标记难句 返回 书架");
+footerHints.setText("↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 OK 朗读 长按 OK 标记难句 返回 书架");
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
@@ -352,7 +373,7 @@ if (explainNow) scheduleExplain();
 }
 
 void renderTabs() {
-for (int i = 0; i < 3; i++) {
+for (int i = 0; i < 2; i++) {
 tabViews[i].setTextColor(i == tab? BG: MUTED);
 tabViews[i].setBackground(bg(i == tab? ACCENT: PANEL, dp(10), 0));
 LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tabViews[i].getLayoutParams();
@@ -364,10 +385,12 @@ rightScroll.scrollTo(0, 0);
 
 String sectionOf(String full, int which) {
 if (full == null || full.isEmpty()) return "";
-full = full.replace("**", "").replaceAll("(?m)^\\s*(翻译|拆解|扩展)[:：]\\s*", "\u3010$1\u3011\\n");
-String[] markers = {"\u3010翻译\u3011", "\u3010拆解\u3011", "\u3010扩展\u3011"};
+full = full.replace("**", "")
+.replaceAll("(?m)^\\s*(拆解)[:：]\\s*", "\u3010$1\u3011\\n")
+.replaceAll("(?m)^\\s*(翻译扩展|翻译|扩展)[:：]\\s*", "\u3010翻译扩展\u3011\\n");
+String[] markers = {"\u3010拆解\u3011", "\u3010翻译扩展\u3011"};
 int start = full.indexOf(markers[which]);
-if (start < 0) return !explanationDone ? "生成中…" : (which == 1 ? full.trim() : "（这一部分还没生成）");
+if (start < 0) return !explanationDone ? "" : (which == 0 ? full.trim() : "（这一部分还没生成）");
 start += markers[which].length();
 int end = full.length();
 for (String m: markers) {
@@ -375,7 +398,21 @@ int idx = full.indexOf(m, start);
 if (idx >= 0) end = Math.min(end, idx);
 }
 String s = full.substring(start, end).trim();
-return s.isEmpty()? "生成中…": s;
+return s;
+}
+
+void setLoading(boolean on) {
+if (loadingView == null) return;
+loadingView.setVisibility(on ? View.VISIBLE : View.GONE);
+if (on) loadingView.start(); else loadingView.stop();
+}
+
+void toast(String msg) {
+if (toastText == null) return;
+toastText.setText(msg);
+toastText.animate().cancel();
+toastText.setAlpha(1f);
+toastText.animate().alpha(0f).setStartDelay(1600).setDuration(400).start();
 }
 
 // ---------- explanation flow ----------
@@ -384,7 +421,7 @@ final int gen = ++generation;
 client.cancel();
 currentExplanation = "";
 explanationDone = false;
-statusText.setText("");
+setLoading(true);
 renderTabs();
 // Debounce: only explain the sentence the user settles on.
 ui.postDelayed(() -> { if (gen == generation && inReader) explainCurrent(gen);}, 350);
@@ -397,26 +434,26 @@ io.execute(() -> {
 String cached = cache.get(key);
 if (cached!= null) {
 ui.post(() -> { if (gen == generation) {
-currentExplanation = cached; explanationDone = true; statusText.setText("已缓存"); renderTabs();
+currentExplanation = cached; explanationDone = true; setLoading(false); renderTabs();
 }});
 return;
 }
 String sample = samples.get(art.id + "|" + p + ":" + s);
 if (sample!= null && Config.DEFAULT_BASE_URL.isEmpty()) {
 ui.post(() -> { if (gen == generation) {
-currentExplanation = sample; explanationDone = true; statusText.setText("示例拆解"); renderTabs();
+currentExplanation = sample; explanationDone = true; setLoading(false); renderTabs();
 }});
 return;
 }
 if (Config.DEFAULT_BASE_URL.isEmpty()) {
 ui.post(() -> { if (gen == generation) {
-statusText.setText("等待配置本地 AI 地址");
+setLoading(false);
 currentExplanation = "\u3010拆解\u3011\n本地 AI 地址还没打进 App。把 Mac 上 Ollama 的地址给我，我改一行默认值重新打包即可。";
 renderTabs();
 }});
 return;
 }
-ui.post(() -> { if (gen == generation) statusText.setText("本地 AI 生成中…");});
+ui.post(() -> { if (gen == generation) setLoading(true);});
 Para paraObj = art.paras.get(p);
 client.explain(paraObj.text, paraObj.sentences.get(s), art.title, paraObj.section,
 new OllamaClient.Listener() {
@@ -432,14 +469,14 @@ currentExplanation = full; renderTabs();
 public void onDone(String full) {
 if (!full.trim().isEmpty()) cache.put(key, full);
 ui.post(() -> { if (gen == generation) {
-currentExplanation = full; explanationDone = true; statusText.setText("本地 AI · " + Config.DEFAULT_MODEL);
+currentExplanation = full; explanationDone = true; setLoading(false);
 renderTabs();
 }});
 prefetchNext(p, s);
 }
 public void onError(String message) {
 ui.post(() -> { if (gen == generation) {
-statusText.setText(message);
+setLoading(false); toast(message);
 if (sample!= null) { currentExplanation = sample; renderTabs();}
 }});
 }
@@ -471,11 +508,11 @@ Para p = art.paras.get(para);
 if (d > 0) {
 if (sent < p.sentences.size() - 1) sent++;
 else if (para < art.paras.size() - 1) { para++; sent = 0;}
-else { statusText.setText("这一篇读完了"); return;}
+else { toast("这一篇读完了"); return;}
 } else {
 if (sent > 0) sent--;
 else if (para > 0) { para--; sent = art.paras.get(para).sentences.size() - 1;}
-else { statusText.setText("已经是第一句了"); return;}
+else { toast("已经是第一句了"); return;}
 }
 renderPara(true);
 }
@@ -498,7 +535,7 @@ return super.dispatchKeyEvent(e);
 switch (code) {
 case KeyEvent.KEYCODE_DPAD_DOWN: moveSent(1); return true;
 case KeyEvent.KEYCODE_DPAD_UP: moveSent(-1); return true;
-case KeyEvent.KEYCODE_DPAD_RIGHT: tab = Math.min(2, tab + 1); renderTabs(); return true;
+case KeyEvent.KEYCODE_DPAD_RIGHT: tab = Math.min(1, tab + 1); renderTabs(); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT: tab = Math.max(0, tab - 1); renderTabs(); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
@@ -521,7 +558,7 @@ return super.dispatchKeyEvent(e);
 
 void toggleMark() {
 boolean marked = cache.toggleMark(markKey(para, sent));
-statusText.setText(marked? "已标记难句": "已取消标记");
+toast(marked ? "已标记难句" : "已取消标记");
 renderPara(false);
 }
 
@@ -530,5 +567,36 @@ if (tts == null) return;
 String s = art.paras.get(para).sentences.get(sent);
 tts.setSpeechRate(0.92f);
 tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "sentence");
+}
+
+/** Three bouncing dots with a soft trail, shown while the local AI generates. */
+static class LoadingView extends View {
+private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+private long startedAt = 0;
+private boolean running = false;
+LoadingView(android.content.Context ctx) { super(ctx); }
+void start() { startedAt = System.currentTimeMillis(); running = true; invalidate(); }
+void stop() { running = false; }
+@Override protected void onDraw(android.graphics.Canvas canvas) {
+super.onDraw(canvas);
+if (!running) return;
+float t = (System.currentTimeMillis() - startedAt) / 1000f;
+float cy = getHeight() / 2f;
+float r = getHeight() * 0.13f;
+float gap = r * 3.4f;
+float cx = getWidth() / 2f - gap;
+int[] colors = {ACCENT2, ACCENT, Color.parseColor("#7DD3FC")};
+for (int i = 0; i < 3; i++) {
+float phase = (float) Math.sin((t * 2.4f - i * 0.45f) * Math.PI);
+float dy = -Math.max(0f, phase) * getHeight() * 0.22f;
+float scale = 0.75f + 0.35f * Math.max(0f, phase);
+paint.setColor(colors[i]);
+paint.setAlpha(90);
+canvas.drawCircle(cx + i * gap, cy + getHeight() * 0.18f, r * scale * 0.9f, paint);
+paint.setAlpha(255);
+canvas.drawCircle(cx + i * gap, cy + dy, r * scale, paint);
+}
+postInvalidateDelayed(16);
+}
 }
 }
