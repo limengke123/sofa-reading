@@ -134,6 +134,7 @@ SharedPreferences prefs;
 
 LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows;
 boolean settingsOpen = false;
+boolean rightManuallyScrolled = false;
 int settingsFocus = 0;
 TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText;
 LoadingView loadingView;
@@ -457,7 +458,7 @@ int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
-footerHints.setText(aiPanelOn ? "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 OK 朗读 长按 OK 标记难句 菜单键 设置 返回 书架" : "↑↓ 上一句/下一句 OK 朗读 长按 OK 标记难句 菜单键 设置 返回 书架");
+footerHints.setText(aiPanelOn ? "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 频道+/- 滚动右侧 OK 朗读 长按 OK 标记 菜单键 设置 返回 书架" : "↑↓ 上一句/下一句 OK 朗读 长按 OK 标记难句 菜单键 设置 返回 书架");
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
@@ -473,7 +474,9 @@ LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tabViews[i].getLayou
 if (tlp!= null) tlp.rightMargin = dp(10);
 }
 rightText.setText(sectionOf(currentExplanation, tab));
-rightScroll.scrollTo(0, 0);
+if (!explanationDone && !rightManuallyScrolled) {
+rightScroll.post(() -> rightScroll.fullScroll(View.FOCUS_DOWN));
+}
 }
 
 String sectionOf(String full, int which) {
@@ -512,6 +515,7 @@ toastText.animate().alpha(0f).setStartDelay(1600).setDuration(400).start();
 
 // ---------- explanation flow ----------
 void scheduleExplain() {
+rightManuallyScrolled = false;
 if (!aiPanelOn) { setLoading(false); return; }
 final int gen = ++generation;
 client.cancel();
@@ -798,10 +802,20 @@ if (!articles.isEmpty()) openArticle(); return true;
 return super.dispatchKeyEvent(e);
 }
 switch (code) {
+case KeyEvent.KEYCODE_CHANNEL_DOWN:
+case KeyEvent.KEYCODE_PAGE_DOWN:
+rightManuallyScrolled = true;
+rightScroll.smoothScrollBy(0, rightScroll.getHeight() * 3 / 4);
+return true;
+case KeyEvent.KEYCODE_CHANNEL_UP:
+case KeyEvent.KEYCODE_PAGE_UP:
+rightManuallyScrolled = true;
+rightScroll.smoothScrollBy(0, -rightScroll.getHeight() * 3 / 4);
+return true;
 case KeyEvent.KEYCODE_DPAD_DOWN: moveSent(1); return true;
 case KeyEvent.KEYCODE_DPAD_UP: moveSent(-1); return true;
-case KeyEvent.KEYCODE_DPAD_RIGHT: tab = Math.min(1, tab + 1); renderTabs(); return true;
-case KeyEvent.KEYCODE_DPAD_LEFT: tab = Math.max(0, tab - 1); renderTabs(); return true;
+case KeyEvent.KEYCODE_DPAD_RIGHT: tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); return true;
+case KeyEvent.KEYCODE_DPAD_LEFT: tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
 if (e.getRepeatCount() == 0) okDownAt = System.currentTimeMillis();
