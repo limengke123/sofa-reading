@@ -63,7 +63,9 @@ boolean aiPanelOn = true;
 boolean lightTheme = false;
 int fontSize = 25;
 float lineSpacing = 1.55f;
-LinearLayout rightPane;
+LinearLayout rightPane, leftPane;
+View dividerView;
+boolean aiFullscreen = false;
 ScrollView settingsScroll;
 
 void applyTheme() {
@@ -268,6 +270,7 @@ readerView.setOrientation(LinearLayout.HORIZONTAL);
 readerView.setVisibility(View.GONE);
 
 LinearLayout left = new LinearLayout(this);
+leftPane = left;
 left.setOrientation(LinearLayout.VERTICAL);
 left.setPadding(0, dp(10), dp(28), 0);
 sectionTitle = tv("", 20, ACCENT);
@@ -284,6 +287,7 @@ left.addView(paraScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 readerView.addView(left, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 58));
 
 View divider = new View(this);
+dividerView = divider;
 divider.setBackgroundColor(LINE);
 readerView.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -458,7 +462,7 @@ int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
-footerHints.setText(aiPanelOn ? "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 频道+/- 滚动右侧 OK 朗读 长按 OK 标记 菜单键 设置 返回 书架" : "↑↓ 上一句/下一句 OK 朗读 长按 OK 标记难句 菜单键 设置 返回 书架");
+footerHints.setText(aiPanelOn ? "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 音量+/- 滚动右侧 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架" : "↑↓ 上一句/下一句 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
@@ -894,16 +898,18 @@ return super.dispatchKeyEvent(e);
 switch (code) {
 case KeyEvent.KEYCODE_CHANNEL_DOWN:
 case KeyEvent.KEYCODE_PAGE_DOWN:
+case KeyEvent.KEYCODE_VOLUME_DOWN:
 rightManuallyScrolled = true;
 rightScroll.smoothScrollBy(0, rightScroll.getHeight() * 3 / 4);
 return true;
 case KeyEvent.KEYCODE_CHANNEL_UP:
 case KeyEvent.KEYCODE_PAGE_UP:
+case KeyEvent.KEYCODE_VOLUME_UP:
 rightManuallyScrolled = true;
 rightScroll.smoothScrollBy(0, -rightScroll.getHeight() * 3 / 4);
 return true;
-case KeyEvent.KEYCODE_DPAD_DOWN: moveSent(1); return true;
-case KeyEvent.KEYCODE_DPAD_UP: moveSent(-1); return true;
+case KeyEvent.KEYCODE_DPAD_DOWN: if (aiFullscreen) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSent(1); return true;
+case KeyEvent.KEYCODE_DPAD_UP: if (aiFullscreen) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSent(-1); return true;
 case KeyEvent.KEYCODE_DPAD_RIGHT: tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT: tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
@@ -912,6 +918,7 @@ if (e.getRepeatCount() == 0) okDownAt = System.currentTimeMillis();
 return true;
 case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
+if (aiFullscreen) { toggleAiFullscreen(); return true; }
 generation++; client.cancel(); renderShelf(); return true;
 case KeyEvent.KEYCODE_M:
 toggleMark(); return true;
@@ -919,10 +926,21 @@ toggleMark(); return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
 if (System.currentTimeMillis() - okDownAt > 600) toggleMark();
-else speak();
+else toggleAiFullscreen();
 return true;
 }
 return super.dispatchKeyEvent(e);
+}
+
+void toggleAiFullscreen() {
+if (!aiPanelOn) { toast("AI 面板已关闭，菜单键设置里打开"); return; }
+aiFullscreen = !aiFullscreen;
+leftPane.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
+dividerView.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
+rightText.setTextSize(Math.max(16, fontSize - 6) + (aiFullscreen ? 3 : 0));
+footerHints.setText(aiFullscreen
+? "↑↓ 滚动拆解 ←→ 拆解/翻译·扩展 OK 返回分屏 长按 OK 标记难句"
+: "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 音量+/- 滚动右侧 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
 }
 
 void toggleMark() {
