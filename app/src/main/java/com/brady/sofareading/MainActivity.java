@@ -44,15 +44,79 @@ import java.util.concurrent.Executors;
 * Remote: ↑↓ sentence, ←→ right-panel tab, OK speak, long-press OK mark, Back shelf.
 */
 public class MainActivity extends Activity {
-static final int BG = Color.parseColor("#0D1117");
-static final int PANEL = Color.parseColor("#161C26");
-static final int PANEL2 = Color.parseColor("#1C2432");
-static final int TEXT = Color.parseColor("#F2F4F8");
-static final int MUTED = Color.parseColor("#9AA7BA");
-static final int DIM = Color.parseColor("#77839A");
-static final int ACCENT = Color.parseColor("#FFB454");
-static final int ACCENT2 = Color.parseColor("#6EE7C8");
-static final int LINE = Color.parseColor("#2A3446");
+static int BG = Color.parseColor("#0D1117");
+static int PANEL = Color.parseColor("#161C26");
+static int PANEL2 = Color.parseColor("#1C2432");
+static int TEXT = Color.parseColor("#F2F4F8");
+static int MUTED = Color.parseColor("#9AA7BA");
+static int DIM = Color.parseColor("#77839A");
+static int ACCENT = Color.parseColor("#FFB454");
+static int ACCENT2 = Color.parseColor("#6EE7C8");
+static int LINE = Color.parseColor("#2A3446");
+static int HIGHLIGHT = Color.parseColor("#123B33");
+static int SENT_PAST = Color.parseColor("#C3CCDB");
+static int SENT_NEXT = Color.parseColor("#8B97AB");
+static int SENT_FAR = Color.parseColor("#5E6B80");
+
+// reading preferences
+boolean aiPanelOn = true;
+boolean lightTheme = false;
+int fontSize = 25;
+float lineSpacing = 1.55f;
+LinearLayout rightPane;
+ScrollView settingsScroll;
+
+void applyTheme() {
+if (lightTheme) {
+BG = Color.parseColor("#F6F1E7"); PANEL = Color.parseColor("#FFFFFF");
+PANEL2 = Color.parseColor("#EFE6D2"); TEXT = Color.parseColor("#232936");
+MUTED = Color.parseColor("#6E7686"); DIM = Color.parseColor("#9AA0AE");
+ACCENT = Color.parseColor("#C77400"); ACCENT2 = Color.parseColor("#0E7A63");
+LINE = Color.parseColor("#DED2B8"); HIGHLIGHT = Color.parseColor("#C4E8D4");
+SENT_PAST = Color.parseColor("#4A5265"); SENT_NEXT = Color.parseColor("#8A91A1");
+SENT_FAR = Color.parseColor("#B4B9C4");
+} else {
+BG = Color.parseColor("#0D1117"); PANEL = Color.parseColor("#161C26");
+PANEL2 = Color.parseColor("#1C2432"); TEXT = Color.parseColor("#F2F4F8");
+MUTED = Color.parseColor("#9AA7BA"); DIM = Color.parseColor("#77839A");
+ACCENT = Color.parseColor("#FFB454"); ACCENT2 = Color.parseColor("#6EE7C8");
+LINE = Color.parseColor("#2A3446"); HIGHLIGHT = Color.parseColor("#123B33");
+SENT_PAST = Color.parseColor("#C3CCDB"); SENT_NEXT = Color.parseColor("#8B97AB");
+SENT_FAR = Color.parseColor("#5E6B80");
+}
+}
+
+void loadReadingPrefs() {
+aiPanelOn = prefs.getBoolean("read_ai_panel", true);
+lightTheme = prefs.getBoolean("read_light_theme", false);
+fontSize = prefs.getInt("read_font_size", 25);
+lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
+applyTheme();
+}
+
+void saveReadingPrefs() {
+prefs.edit().putBoolean("read_ai_panel", aiPanelOn)
+.putBoolean("read_light_theme", lightTheme)
+.putInt("read_font_size", fontSize)
+.putFloat("read_line_spacing", lineSpacing).apply();
+}
+
+void rebuildUi() {
+boolean wasReader = inReader;
+setContentView(buildUi());
+if (wasReader && art != null) {
+inReader = true;
+shelfView.setVisibility(View.GONE);
+readerView.setVisibility(View.VISIBLE);
+renderPara(aiPanelOn);
+} else {
+renderShelf();
+}
+if (settingsOpen) {
+settingsView.setVisibility(View.VISIBLE);
+renderSettings();
+}
+}
 
 static class Para { String section; String text; List<String> sentences = new ArrayList<>();}
 static class Article {
@@ -91,6 +155,7 @@ super.onCreate(saved);
 cache = new CacheDb(this);
 prefs = getSharedPreferences("sofa", MODE_PRIVATE);
 Config.load(prefs);
+loadReadingPrefs();
 loadData();
 setContentView(buildUi());
 renderShelf();
@@ -211,7 +276,7 @@ paraScroll = new ScrollView(this);
 paraScroll.setVerticalScrollBarEnabled(false);
 paraText = tv("", 27, TEXT);
 paraText.setTypeface(Typeface.SERIF);
-paraText.setLineSpacing(0, 1.55f);
+paraText.setLineSpacing(0, lineSpacing);
 paraText.setPadding(0, dp(18), 0, dp(40));
 paraScroll.addView(paraText);
 left.addView(paraScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -222,6 +287,7 @@ divider.setBackgroundColor(LINE);
 readerView.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
 LinearLayout right = new LinearLayout(this);
+rightPane = right;
 right.setOrientation(LinearLayout.VERTICAL);
 right.setPadding(dp(28), dp(10), 0, 0);
 LinearLayout tabs = new LinearLayout(this);
@@ -239,12 +305,13 @@ loadLp.topMargin = dp(14);
 right.addView(loadingView, loadLp);
 rightScroll = new ScrollView(this);
 rightScroll.setVerticalScrollBarEnabled(false);
-rightText = tv("", 19, Color.parseColor("#DBE3EF"));
-rightText.setLineSpacing(0, 1.5f);
+rightText = tv("", Math.max(16, fontSize - 6), TEXT);
+rightText.setLineSpacing(0, lineSpacing);
 rightText.setPadding(0, dp(6), 0, dp(40));
 rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 42));
+rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 content.addView(readerView);
 
 LinearLayout footer = new LinearLayout(this);
@@ -261,7 +328,7 @@ settingsView.setOrientation(LinearLayout.VERTICAL);
 settingsView.setBackground(bg(PANEL, dp(20), LINE));
 settingsView.setPadding(dp(40), dp(32), dp(40), dp(32));
 settingsView.setVisibility(View.GONE);
-TextView settingsTitle = tv("AI 设置", 30, TEXT);
+TextView settingsTitle = tv("设置", 30, TEXT);
 settingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
 settingsView.addView(settingsTitle);
 TextView settingsHint = tv("↑↓ 选择 ←→ 切换选项 OK 编辑/确认 返回 保存并关闭。API Key 只存在电视本地。", 15, MUTED);
@@ -269,7 +336,10 @@ settingsHint.setPadding(0, dp(8), 0, dp(20));
 settingsView.addView(settingsHint);
 settingsRows = new LinearLayout(this);
 settingsRows.setOrientation(LinearLayout.VERTICAL);
-settingsView.addView(settingsRows);
+settingsScroll = new ScrollView(this);
+settingsScroll.setVerticalScrollBarEnabled(false);
+settingsScroll.addView(settingsRows);
+settingsView.addView(settingsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(520), 0));
 FrameLayout.LayoutParams settingsLp = new FrameLayout.LayoutParams(dp(860),
 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
 content.addView(settingsView, settingsLp);
@@ -318,7 +388,7 @@ cont.setGravity(Gravity.END);
 card.addView(cont);
 cardsBox.addView(card);
 }
-footerHints.setText("↑↓ 选择 OK 继续阅读 菜单键 AI 设置");
+footerHints.setText("↑↓ 选择 OK 继续阅读 菜单键 设置");
 footerPos.setText("");
 }
 
@@ -363,13 +433,13 @@ boolean past = pi < para || (pi == para && i < sent);
 if (current) {
 currentSpanStart = start;
 sb.setSpan(new ForegroundColorSpan(TEXT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new BackgroundColorSpan(Color.parseColor("#123B33")), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new BackgroundColorSpan(HIGHLIGHT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 sb.setSpan(new RelativeSizeSpan(1.06f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (pi == para) {
-sb.setSpan(new ForegroundColorSpan(past ? Color.parseColor("#C3CCDB") : Color.parseColor("#8B97AB")),
+sb.setSpan(new ForegroundColorSpan(past ? SENT_PAST : SENT_NEXT),
 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else {
-sb.setSpan(new ForegroundColorSpan(Color.parseColor("#5E6B80")), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new ForegroundColorSpan(SENT_FAR), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
 if (cache.isMarked(markKey(pi, i))) {
 sb.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -378,7 +448,7 @@ if (i < pp.sentences.size() - 1) sb.append(" ");
 }
 sb.append("\n\n");
 }
-paraText.setTextSize(25);
+paraText.setTextSize(fontSize);
 paraText.setText(sb);
 paraText.post(() -> {
 if (paraText.getLayout() != null) {
@@ -387,7 +457,7 @@ int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
-footerHints.setText("↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 OK 朗读 长按 OK 标记难句 菜单键 AI 设置 返回 书架");
+footerHints.setText(aiPanelOn ? "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 OK 朗读 长按 OK 标记难句 菜单键 设置 返回 书架" : "↑↓ 上一句/下一句 OK 朗读 长按 OK 标记难句 菜单键 设置 返回 书架");
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
@@ -442,6 +512,7 @@ toastText.animate().alpha(0f).setStartDelay(1600).setDuration(400).start();
 
 // ---------- explanation flow ----------
 void scheduleExplain() {
+if (!aiPanelOn) { setLoading(false); return; }
 final int gen = ++generation;
 client.cancel();
 currentExplanation = "";
@@ -529,7 +600,7 @@ public void onError(String message) {}
 
 
 // ---------- settings ----------
-static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "保存并关闭"};
+static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "保存并关闭"};
 
 String settingValue(int row) {
 switch (row) {
@@ -540,6 +611,10 @@ case 3: return Config.model.isEmpty() ? "（未填）" : Config.model;
 case 4: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
 : "••••••••" + Config.apiKey.substring(Math.max(0, Config.apiKey.length() - 4));
 case 5: return "OK 测试当前配置";
+case 6: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
+case 7: return "‹ " + fontSize + " ›";
+case 8: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
+case 9: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
 default: return "OK 保存";
 }
 }
@@ -579,6 +654,13 @@ TextView value = tv(settingValue(i), 19, TEXT);
 row.addView(value, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 settingsRows.addView(row);
 }
+settingsScroll.post(() -> {
+if (settingsFocus < settingsRows.getChildCount()) {
+View row = settingsRows.getChildAt(settingsFocus);
+int y = row.getTop() - dp(120);
+settingsScroll.smoothScrollTo(0, Math.max(0, y));
+}
+});
 }
 
 void editSettingField(final int row) {
@@ -625,12 +707,35 @@ renderSettings();
 } else if (settingsFocus == 1) {
 Config.type = Config.isOllama() ? Config.TYPE_OPENAI : Config.TYPE_OLLAMA;
 renderSettings();
+} else if (settingsFocus == 6) {
+aiPanelOn = !aiPanelOn;
+saveReadingPrefs();
+if (rightPane != null) rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
+if (!aiPanelOn) client.cancel();
+renderSettings();
+} else if (settingsFocus == 7) {
+fontSize = Math.max(19, Math.min(34, fontSize + d * 2));
+saveReadingPrefs();
+paraText.setTextSize(fontSize);
+rightText.setTextSize(Math.max(16, fontSize - 6));
+renderSettings();
+} else if (settingsFocus == 8) {
+lightTheme = !lightTheme;
+saveReadingPrefs();
+applyTheme();
+rebuildUi();
+} else if (settingsFocus == 9) {
+lineSpacing = Math.max(1.25f, Math.min(2.0f, lineSpacing + d * 0.15f));
+saveReadingPrefs();
+paraText.setLineSpacing(0, lineSpacing);
+rightText.setLineSpacing(0, lineSpacing);
+renderSettings();
 }
 return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus == 0 || settingsFocus == 1) {
+if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 9)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
 } else if (settingsFocus >= 2 && settingsFocus <= 4) {
 editSettingField(settingsFocus);
@@ -640,7 +745,7 @@ io.execute(() -> {
 String result = OllamaClient.testConnection();
 ui.post(() -> toast(result));
 });
-} else if (settingsFocus == 6) {
+} else if (settingsFocus == 10) {
 closeSettings(true);
 }
 return true;
