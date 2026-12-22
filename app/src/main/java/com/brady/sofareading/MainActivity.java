@@ -473,7 +473,7 @@ tabViews[i].setBackground(bg(i == tab? ACCENT: PANEL, dp(10), 0));
 LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tabViews[i].getLayoutParams();
 if (tlp!= null) tlp.rightMargin = dp(10);
 }
-rightText.setText(sectionOf(currentExplanation, tab));
+rightText.setText(renderMarkdown(sectionOf(currentExplanation, tab)));
 if (!explanationDone && !rightManuallyScrolled) {
 rightScroll.post(() -> rightScroll.fullScroll(View.FOCUS_DOWN));
 }
@@ -481,11 +481,9 @@ rightScroll.post(() -> rightScroll.fullScroll(View.FOCUS_DOWN));
 
 String sectionOf(String full, int which) {
 if (full == null || full.isEmpty()) return "";
-full = full.replace("**", "").replace("`", "")
-.replace("$\\rightarrow$", "→").replace("\\rightarrow", "→")
-.replaceAll("(?m)^\\s*\\*\\s+", "• ")
-.replaceAll("(?m)^\\s*(拆解)[:：]\\s*", "\u3010$1\u3011\\n")
-.replaceAll("(?m)^\\s*(翻译扩展|翻译|扩展)[:：]\\s*", "\u3010翻译扩展\u3011\\n");
+full = full.replace("$\\rightarrow$", "→").replace("\\rightarrow", "→")
+.replaceAll("(?m)^\\s*\\*{0,2}(拆解)\\*{0,2}[:：]\\s*", "\u3010$1\u3011\\n")
+.replaceAll("(?m)^\\s*\\*{0,2}(翻译扩展|翻译|扩展)\\*{0,2}[:：]\\s*", "\u3010翻译扩展\u3011\\n");
 String[] markers = {"\u3010拆解\u3011", "\u3010翻译扩展\u3011"};
 int start = full.indexOf(markers[which]);
 if (start < 0) return !explanationDone ? "" : (which == 0 ? full.trim() : "（这一部分还没生成）");
@@ -511,6 +509,98 @@ toastText.setText(msg);
 toastText.animate().cancel();
 toastText.setAlpha(1f);
 toastText.animate().alpha(0f).setStartDelay(1600).setDuration(400).start();
+}
+
+
+/** Minimal Markdown -> spans: headings, bold, italic, inline code, lists, quotes, links. */
+CharSequence renderMarkdown(String md) {
+if (md == null || md.isEmpty()) return "";
+SpannableStringBuilder out = new SpannableStringBuilder();
+String[] lines = md.split("\n", -1);
+for (int li = 0; li < lines.length; li++) {
+String line = lines[li];
+String trimmed = line.trim();
+if (trimmed.startsWith("```")) continue;
+int heading = 0;
+while (heading < trimmed.length() && heading < 4 && trimmed.charAt(heading) == '#') heading++;
+boolean isHeading = heading > 0 && heading < trimmed.length() && trimmed.charAt(heading) == ' ';
+boolean isQuote = trimmed.startsWith("> ");
+boolean isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ");
+java.util.regex.Matcher num = java.util.regex.Pattern.compile("^(\\d+)[.、)]\\s+").matcher(trimmed);
+boolean isNumbered = num.find();
+String content = trimmed;
+if (isHeading) content = trimmed.substring(heading + 1).trim();
+else if (isQuote) content = trimmed.substring(2).trim();
+else if (isBullet) content = "•  " + trimmed.substring(2).trim();
+else if (isNumbered) content = num.group(1) + ".  " + trimmed.substring(num.end()).trim();
+int lineStart = out.length();
+appendInline(out, content);
+int lineEnd = out.length();
+if (isHeading) {
+out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new ForegroundColorSpan(ACCENT), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new RelativeSizeSpan(heading <= 2 ? 1.18f : 1.08f), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else if (isQuote) {
+out.setSpan(new android.text.style.StyleSpan(Typeface.ITALIC), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new ForegroundColorSpan(MUTED), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+}
+if (li < lines.length - 1) out.append("\n");
+}
+return out;
+}
+
+void appendInline(SpannableStringBuilder out, String s) {
+int i = 0;
+while (i < s.length()) {
+if (s.startsWith("**", i)) {
+int end = s.indexOf("**", i + 2);
+if (end > i + 2) {
+int start = out.length();
+appendInline(out, s.substring(i + 2, end));
+out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new ForegroundColorSpan(ACCENT2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+i = end + 2;
+continue;
+}
+}
+char c = s.charAt(i);
+if (c == '`') {
+int end = s.indexOf('`', i + 1);
+if (end > i + 1) {
+int start = out.length();
+out.append(s.substring(i + 1, end));
+out.setSpan(new android.text.style.TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new BackgroundColorSpan(PANEL2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new ForegroundColorSpan(ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+i = end + 1;
+continue;
+}
+}
+if (c == '*' || c == '_') {
+int end = s.indexOf(c, i + 1);
+if (end > i + 1 && end - i < 80) {
+int start = out.length();
+appendInline(out, s.substring(i + 1, end));
+out.setSpan(new android.text.style.StyleSpan(Typeface.ITALIC), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+i = end + 1;
+continue;
+}
+}
+if (c == '[') {
+int close = s.indexOf("](", i);
+int paren = close > 0 ? s.indexOf(')', close) : -1;
+if (close > i && paren > close) {
+int start = out.length();
+out.append(s.substring(i + 1, close));
+out.setSpan(new ForegroundColorSpan(ACCENT2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new UnderlineSpan(), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+i = paren + 1;
+continue;
+}
+}
+out.append(c);
+i++;
+}
 }
 
 // ---------- explanation flow ----------
