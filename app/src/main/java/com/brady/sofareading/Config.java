@@ -1,12 +1,64 @@
 package com.brady.sofareading;
 
-/** Baked-in defaults. Change these two lines and rebuild; no in-app setup needed. */
+import android.content.SharedPreferences;
+
+/** AI provider configuration: baked-in local default, editable in-app (menu key). */
 public final class Config {
-    /** Local LLM provider base URL, e.g. http://192.168.6.10:11434 (Ollama). */
-    public static final String DEFAULT_BASE_URL = "http://192.168.6.105:11434";
-    /** Ollama model name, e.g. qwen3:8b */
-    public static final String DEFAULT_MODEL = "gemma4:e4b-mlx";
-    /** Keep the model resident in Mac memory between sentences. */
+    public static final String TYPE_OLLAMA = "ollama";
+    public static final String TYPE_OPENAI = "openai";
+
+    // Presets: name, type, baseUrl, default model. All fields remain editable.
+    public static final String[][] PRESETS = {
+        {"本地 Ollama (Mac)", TYPE_OLLAMA, "http://192.168.6.105:11434", "gemma4:e4b-mlx"},
+        {"DeepSeek", TYPE_OPENAI, "https://api.deepseek.com/v1", "deepseek-chat"},
+        {"通义千问", TYPE_OPENAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
+        {"OpenAI", TYPE_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"},
+        {"Gemini", TYPE_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"},
+        {"自定义 OpenAI 兼容", TYPE_OPENAI, "", ""},
+    };
+
+    public static String providerName = PRESETS[0][0];
+    public static String type = PRESETS[0][1];
+    public static String baseUrl = PRESETS[0][2];
+    public static String model = PRESETS[0][3];
+    public static String apiKey = "";
     public static final String KEEP_ALIVE = "30m";
+
     private Config() {}
+
+    public static boolean isOllama() { return TYPE_OLLAMA.equals(type); }
+
+    public static void load(SharedPreferences prefs) {
+        providerName = prefs.getString("ai_provider", providerName);
+        type = prefs.getString("ai_type", type);
+        baseUrl = prefs.getString("ai_base_url", baseUrl);
+        model = prefs.getString("ai_model", model);
+        apiKey = prefs.getString("ai_key_" + providerName, "");
+    }
+
+    public static void save(SharedPreferences prefs) {
+        prefs.edit()
+            .putString("ai_provider", providerName)
+            .putString("ai_type", type)
+            .putString("ai_base_url", baseUrl)
+            .putString("ai_model", model)
+            .putString("ai_key_" + providerName, apiKey)
+            .apply();
+    }
+
+    public static int presetIndex() {
+        for (int i = 0; i < PRESETS.length; i++) {
+            if (PRESETS[i][0].equals(providerName)) return i;
+        }
+        return PRESETS.length - 1;
+    }
+
+    public static void applyPreset(int idx, SharedPreferences prefs) {
+        String[] p = PRESETS[idx];
+        providerName = p[0];
+        type = p[1];
+        baseUrl = p[2];
+        model = p[3];
+        apiKey = prefs.getString("ai_key_" + providerName, "");
+    }
 }

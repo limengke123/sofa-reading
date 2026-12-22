@@ -68,7 +68,9 @@ OllamaClient client = new OllamaClient();
 TextToSpeech tts;
 SharedPreferences prefs;
 
-LinearLayout shelfView, readerView, cardsBox;
+LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows;
+boolean settingsOpen = false;
+int settingsFocus = 0;
 TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText;
 LoadingView loadingView;
 ScrollView paraScroll, rightScroll;
@@ -88,6 +90,7 @@ int currentSpanStart = 0;
 super.onCreate(saved);
 cache = new CacheDb(this);
 prefs = getSharedPreferences("sofa", MODE_PRIVATE);
+Config.load(prefs);
 loadData();
 setContentView(buildUi());
 renderShelf();
@@ -251,6 +254,26 @@ footer.addView(footerHints, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 footerPos = tv("", 15, TEXT);
 footer.addView(footerPos);
 root.addView(footer);
+
+// settings overlay
+settingsView = new LinearLayout(this);
+settingsView.setOrientation(LinearLayout.VERTICAL);
+settingsView.setBackground(bg(PANEL, dp(20), LINE));
+settingsView.setPadding(dp(40), dp(32), dp(40), dp(32));
+settingsView.setVisibility(View.GONE);
+TextView settingsTitle = tv("AI 设置", 30, TEXT);
+settingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+settingsView.addView(settingsTitle);
+TextView settingsHint = tv("↑↓ 选择 ←→ 切换选项 OK 编辑/确认 返回 保存并关闭。API Key 只存在电视本地。", 15, MUTED);
+settingsHint.setPadding(0, dp(8), 0, dp(20));
+settingsView.addView(settingsHint);
+settingsRows = new LinearLayout(this);
+settingsRows.setOrientation(LinearLayout.VERTICAL);
+settingsView.addView(settingsRows);
+FrameLayout.LayoutParams settingsLp = new FrameLayout.LayoutParams(dp(860),
+ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+content.addView(settingsView, settingsLp);
+
 toastText = tv("", 16, TEXT);
 toastText.setGravity(Gravity.CENTER);
 toastText.setPadding(dp(24), dp(10), dp(24), dp(10));
@@ -295,7 +318,7 @@ cont.setGravity(Gravity.END);
 card.addView(cont);
 cardsBox.addView(card);
 }
-footerHints.setText("↑↓ 选择 OK 继续阅读");
+footerHints.setText("↑↓ 选择 OK 继续阅读 菜单键 AI 设置");
 footerPos.setText("");
 }
 
@@ -310,7 +333,7 @@ renderPara(true);
 }
 
 String cacheKey(int p, int s) {
-return art.id + "|" + p + ":" + s + "|" + Config.DEFAULT_MODEL + "|v3";
+return art.id + "|" + p + ":" + s + "|" + Config.type + "|" + Config.model + "|v3";
 }
 String markKey(int p, int s) { return art.id + "|" + p + ":" + s;}
 
@@ -364,7 +387,7 @@ int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
-footerHints.setText("↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 OK 朗读 长按 OK 标记难句 返回 书架");
+footerHints.setText("↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 OK 朗读 长按 OK 标记难句 菜单键 AI 设置 返回 书架");
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
@@ -439,16 +462,16 @@ currentExplanation = cached; explanationDone = true; setLoading(false); renderTa
 return;
 }
 String sample = samples.get(art.id + "|" + p + ":" + s);
-if (sample!= null && Config.DEFAULT_BASE_URL.isEmpty()) {
+if (sample!= null && Config.baseUrl.isEmpty()) {
 ui.post(() -> { if (gen == generation) {
 currentExplanation = sample; explanationDone = true; setLoading(false); renderTabs();
 }});
 return;
 }
-if (Config.DEFAULT_BASE_URL.isEmpty()) {
+if (Config.baseUrl.isEmpty()) {
 ui.post(() -> { if (gen == generation) {
 setLoading(false);
-currentExplanation = "\u3010拆解\u3011\n本地 AI 地址还没打进 App。把 Mac 上 Ollama 的地址给我，我改一行默认值重新打包即可。";
+currentExplanation = "\u3010拆解\u3011\n还没配置 AI 地址。按遥控器菜单键打开设置，选本地 Ollama 或云模型。";
 renderTabs();
 }});
 return;
@@ -487,7 +510,7 @@ if (sample!= null) { currentExplanation = sample; renderTabs();}
 void prefetchNext(int p, int s) {
 int np = p, ns = s + 1;
 if (ns >= art.paras.get(np).sentences.size()) { np++; ns = 0;}
-if (np >= art.paras.size() || Config.DEFAULT_BASE_URL.isEmpty()) return;
+if (np >= art.paras.size() || Config.baseUrl.isEmpty()) return;
 final int fp = np, fs = ns;
 final String key = cacheKey(fp, fs);
 io.execute(() -> {
@@ -500,6 +523,133 @@ public void onDone(String full) { if (!full.trim().isEmpty()) cache.put(key, ful
 public void onError(String message) {}
 });
 });
+}
+
+
+// ---------- settings ----------
+static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "保存并关闭"};
+
+String settingValue(int row) {
+switch (row) {
+case 0: return "‹ " + Config.providerName + " ›";
+case 1: return "‹ " + (Config.isOllama() ? "Ollama" : "OpenAI 兼容") + " ›";
+case 2: return Config.baseUrl.isEmpty() ? "（未填）" : Config.baseUrl;
+case 3: return Config.model.isEmpty() ? "（未填）" : Config.model;
+case 4: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
+: "••••••••" + Config.apiKey.substring(Math.max(0, Config.apiKey.length() - 4));
+case 5: return "OK 测试当前配置";
+default: return "OK 保存";
+}
+}
+
+void openSettings() {
+settingsOpen = true;
+settingsFocus = 0;
+settingsView.setVisibility(View.VISIBLE);
+renderSettings();
+}
+
+void closeSettings(boolean save) {
+settingsOpen = false;
+settingsView.setVisibility(View.GONE);
+if (save) {
+Config.save(prefs);
+toast("AI 设置已保存：" + Config.providerName + " / " + Config.model);
+if (inReader) scheduleExplain();
+}
+}
+
+void renderSettings() {
+settingsRows.removeAllViews();
+for (int i = 0; i < SETTING_LABELS.length; i++) {
+LinearLayout row = new LinearLayout(this);
+row.setOrientation(LinearLayout.HORIZONTAL);
+row.setGravity(Gravity.CENTER_VERTICAL);
+row.setPadding(dp(20), dp(13), dp(20), dp(13));
+row.setBackground(bg(i == settingsFocus ? PANEL2 : PANEL, dp(12), i == settingsFocus ? ACCENT : 0));
+LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+rlp.bottomMargin = dp(8);
+row.setLayoutParams(rlp);
+TextView label = tv(SETTING_LABELS[i], 19, i == settingsFocus ? TEXT : MUTED);
+row.addView(label, lp(dp(190), ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+TextView value = tv(settingValue(i), 19, TEXT);
+row.addView(value, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+settingsRows.addView(row);
+}
+}
+
+void editSettingField(final int row) {
+final android.widget.EditText input = new android.widget.EditText(this);
+input.setSingleLine(true);
+input.setTextSize(20);
+if (row == 2) input.setText(Config.baseUrl);
+else if (row == 3) input.setText(Config.model);
+else if (row == 4) {
+input.setText(Config.apiKey);
+input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+| android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+}
+input.setSelection(input.getText().length());
+new android.app.AlertDialog.Builder(this)
+.setTitle(SETTING_LABELS[row])
+.setView(input)
+.setPositiveButton("确定", (d, w) -> {
+String v = input.getText().toString().trim();
+if (row == 2) Config.baseUrl = v;
+else if (row == 3) Config.model = v;
+else if (row == 4) Config.apiKey = v;
+renderSettings();
+})
+.setNegativeButton("取消", null)
+.show();
+}
+
+boolean handleSettingsKey(int code) {
+switch (code) {
+case KeyEvent.KEYCODE_DPAD_DOWN:
+settingsFocus = Math.min(SETTING_LABELS.length - 1, settingsFocus + 1);
+renderSettings(); return true;
+case KeyEvent.KEYCODE_DPAD_UP:
+settingsFocus = Math.max(0, settingsFocus - 1);
+renderSettings(); return true;
+case KeyEvent.KEYCODE_DPAD_LEFT:
+case KeyEvent.KEYCODE_DPAD_RIGHT: {
+int d = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
+if (settingsFocus == 0) {
+int idx = (Config.presetIndex() + d + Config.PRESETS.length) % Config.PRESETS.length;
+Config.applyPreset(idx, prefs);
+renderSettings();
+} else if (settingsFocus == 1) {
+Config.type = Config.isOllama() ? Config.TYPE_OPENAI : Config.TYPE_OLLAMA;
+renderSettings();
+}
+return true;
+}
+case KeyEvent.KEYCODE_DPAD_CENTER:
+case KeyEvent.KEYCODE_ENTER:
+if (settingsFocus == 0 || settingsFocus == 1) {
+handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
+} else if (settingsFocus >= 2 && settingsFocus <= 4) {
+editSettingField(settingsFocus);
+} else if (settingsFocus == 5) {
+toast("正在测试连接…");
+io.execute(() -> {
+String result = OllamaClient.testConnection();
+ui.post(() -> toast(result));
+});
+} else if (settingsFocus == 6) {
+closeSettings(true);
+}
+return true;
+case KeyEvent.KEYCODE_BACK:
+case KeyEvent.KEYCODE_ESCAPE:
+case KeyEvent.KEYCODE_MENU:
+closeSettings(true);
+return true;
+default:
+return true;
+}
 }
 
 // ---------- remote ----------
@@ -519,6 +669,14 @@ renderPara(true);
 
 @Override public boolean dispatchKeyEvent(KeyEvent e) {
 int code = e.getKeyCode();
+if (settingsOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
+return handleSettingsKey(code);
+}
+if (e.getAction() == KeyEvent.ACTION_DOWN
+&& (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SETTINGS)) {
+openSettings();
+return true;
+}
 if (e.getAction() == KeyEvent.ACTION_DOWN) {
 if (!inReader) {
 if (code == KeyEvent.KEYCODE_DPAD_DOWN) {

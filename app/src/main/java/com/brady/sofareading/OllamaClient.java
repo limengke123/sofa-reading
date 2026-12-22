@@ -52,54 +52,89 @@ return "文章：" + articleTitle + (section == null || section.isEmpty()? "": "
 + "\n请按标记格式讲解当前句。";
 }
 
-/** Blocking; call from a background thread. */
+/** Blocking; call from a background thread. Dispatches by Config.type. */
 public void explain(String paragraph, String sentence, String title, String section, Listener listener) {
 cancelled = false;
-if (Config.DEFAULT_BASE_URL == null || Config.DEFAULT_BASE_URL.isEmpty()) {
-listener.onError("还没配置本地 AI 地址");
+if (Config.baseUrl == null || Config.baseUrl.isEmpty()) {
+listener.onError("还没配置 AI 地址，按菜单键打开设置");
+return;
+}
+if (Config.model == null || Config.model.isEmpty()) {
+listener.onError("还没配置模型名，按菜单键打开设置");
 return;
 }
 try {
-JSONObject body = new JSONObject();
-body.put("model", Config.DEFAULT_MODEL);
-body.put("stream", true);
-            body.put("think", false);
-body.put("keep_alive", Config.KEEP_ALIVE);
+if (Config.isOllama()) explainOllama(paragraph, sentence, title, section, listener);
+else explainOpenAi(paragraph, sentence, title, section, listener);
+} catch (Exception e) {
+if (!cancelled) listener.onError("连不上 AI（" + Config.providerName + "）：" + e.getMessage());
+} finally {
+active = null;
+}
+}
+
+private JSONArray messages(String paragraph, String sentence, String title, String section) throws Exception {
 JSONArray msgs = new JSONArray();
 msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt()));
 msgs.put(new JSONObject().put("role", "user")
 .put("content", userPrompt(title, section, paragraph, sentence)));
-body.put("messages", msgs);
+return msgs;
+}
+
+private HttpURLConnection post(String path, JSONObject body, boolean auth) throws Exception {
+URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+active = conn;
+conn.setRequestMethod("POST");
+conn.setConnectTimeout(8000);
+conn.setReadTimeout(120000);
+conn.setDoOutput(true);
+conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+if (auth && Config.apiKey != null && !Config.apiKey.isEmpty()) {
+conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
+}
+byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
+return conn;
+}
+
+private String errorBody(HttpURLConnection conn) {
+try (BufferedReader br = new BufferedReader(
+new InputStreamReader(conn.getErrorStream(), StandardCharsets.UTF_8))) {
+StringBuilder sb = new StringBuilder();
+String line;
+while ((line = br.readLine()) != null && sb.length() < 300) sb.append(line);
+return sb.toString();
+} catch (Exception e) { return ""; }
+}
+
+private void explainOllama(String paragraph, String sentence, String title, String section,
+Listener listener) throws Exception {
+JSONObject body = new JSONObject();
+body.put("model", Config.model);
+body.put("stream", true);
+body.put("think", false);
+body.put("keep_alive", Config.KEEP_ALIVE);
+body.put("messages", messages(paragraph, sentence, title, section));
 JSONObject options = new JSONObject();
 options.put("temperature", 0.4);
 options.put("num_predict", 1400);
 body.put("options", options);
-
-URL url = new URL(Config.DEFAULT_BASE_URL.replaceAll("/+$", "") + "/api/chat");
-HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-active = conn;
-conn.setRequestMethod("POST");
-conn.setConnectTimeout(5000);
-conn.setReadTimeout(120000);
-conn.setDoOutput(true);
-conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-try (OutputStream os = conn.getOutputStream()) { os.write(payload);}
-
+HttpURLConnection conn = post("/api/chat", body, false);
 int code = conn.getResponseCode();
-if (code!= 200) {
-listener.onError("本地 AI 返回 HTTP " + code + "（模型 " + Config.DEFAULT_MODEL + " 是否已下载？）");
+if (code != 200) {
+listener.onError("Ollama 返回 HTTP " + code + "（模型 " + Config.model + " 是否已下载？）");
 return;
 }
 StringBuilder full = new StringBuilder();
 try (BufferedReader br = new BufferedReader(
 new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
 String line;
-while (!cancelled && (line = br.readLine())!= null) {
+while (!cancelled && (line = br.readLine()) != null) {
 if (line.trim().isEmpty()) continue;
 JSONObject obj = new JSONObject(line);
 JSONObject msg = obj.optJSONObject("message");
-if (msg!= null) {
+if (msg != null) {
 String token = msg.optString("content", "");
 if (!token.isEmpty()) {
 full.append(token);
@@ -110,10 +145,63 @@ if (obj.optBoolean("done", false)) break;
 }
 }
 if (!cancelled) listener.onDone(full.toString());
+}
+
+private void explainOpenAi(String paragraph, String sentence, String title, String section,
+Listener listener) throws Exception {
+JSONObject body = new JSONObject();
+body.put("model", Config.model);
+body.put("stream", true);
+body.put("temperature", 0.4);
+body.put("max_tokens", 2000);
+body.put("messages", messages(paragraph, sentence, title, section));
+HttpURLConnection conn = post("/chat/completions", body, true);
+int code = conn.getResponseCode();
+if (code != 200) {
+listener.onError(Config.providerName + " 返回 HTTP " + code + "：" + errorBody(conn));
+return;
+}
+StringBuilder full = new StringBuilder();
+try (BufferedReader br = new BufferedReader(
+new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+String line;
+while (!cancelled && (line = br.readLine()) != null) {
+line = line.trim();
+if (!line.startsWith("data:")) continue;
+String data = line.substring(5).trim();
+if (data.equals("[DONE]")) break;
+JSONObject obj = new JSONObject(data);
+JSONArray choices = obj.optJSONArray("choices");
+if (choices == null || choices.length() == 0) continue;
+JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
+if (delta == null) continue;
+String token = delta.optString("content", "");
+if (!token.isEmpty()) {
+full.append(token);
+listener.onToken(full.toString());
+}
+}
+}
+if (!cancelled) listener.onDone(full.toString());
+}
+
+/** Blocking connection test; returns a human-readable result. */
+public static String testConnection() {
+try {
+String path = Config.isOllama() ? "/api/tags" : "/models";
+URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+conn.setConnectTimeout(8000);
+conn.setReadTimeout(15000);
+if (!Config.isOllama() && Config.apiKey != null && !Config.apiKey.isEmpty()) {
+conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
+}
+int code = conn.getResponseCode();
+if (code == 200) return "连接成功：" + Config.providerName + " / " + Config.model;
+if (code == 401 || code == 403) return "连接失败：API Key 无效或无权限（HTTP " + code + "）";
+return "连接失败：HTTP " + code;
 } catch (Exception e) {
-if (!cancelled) listener.onError("连不上本地 AI：" + e.getMessage());
-} finally {
-active = null;
+return "连接失败：" + e.getMessage();
 }
 }
 }
