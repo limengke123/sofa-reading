@@ -934,9 +934,11 @@ focusRight = true; renderFocus(); toast("焦点：拆解，↑↓ 滚动");
 } else if (longPress && code == KeyEvent.KEYCODE_DPAD_LEFT) {
 focusRight = false; renderFocus(); toast("焦点：原文，↑↓ 跳句");
 } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0);
+if (!focusRight && tab == 1 && aiPanelOn) { focusRight = true; renderFocus(); }
+else { tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 } else {
-tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0);
+if (focusRight && tab == 0) { focusRight = false; renderFocus(); }
+else { tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 }
 return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
