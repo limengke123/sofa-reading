@@ -812,6 +812,7 @@ renderSettings();
 } else if (settingsFocus == 6) {
 aiPanelOn = !aiPanelOn;
 saveReadingPrefs();
+if (!aiPanelOn) { focusRight = false; if (aiFullscreen) { aiFullscreen = false; if (leftPane != null) leftPane.setVisibility(View.VISIBLE); if (dividerView != null) dividerView.setVisibility(View.VISIBLE); } }
 if (rightPane != null) rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 renderFocus();
 if (!aiPanelOn) client.cancel();
@@ -911,8 +912,8 @@ case KeyEvent.KEYCODE_PAGE_UP:
 rightManuallyScrolled = true;
 rightScroll.smoothScrollBy(0, -rightScroll.getHeight() * 3 / 4);
 return true;
-case KeyEvent.KEYCODE_DPAD_DOWN: if (aiFullscreen || focusRight) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSent(1); return true;
-case KeyEvent.KEYCODE_DPAD_UP: if (aiFullscreen || focusRight) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSent(-1); return true;
+case KeyEvent.KEYCODE_DPAD_DOWN: if (aiPanelOn && (aiFullscreen || focusRight)) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSent(1); return true;
+case KeyEvent.KEYCODE_DPAD_UP: if (aiPanelOn && (aiFullscreen || focusRight)) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSent(-1); return true;
 case KeyEvent.KEYCODE_DPAD_RIGHT: if (e.getRepeatCount() == 0) lrDownAt = System.currentTimeMillis(); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT: if (e.getRepeatCount() == 0) lrDownAt = System.currentTimeMillis(); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
@@ -928,7 +929,10 @@ toggleMark(); return true;
 }
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+if (aiFullscreen) {
+int nt = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
+if (tab != nt) { tab = nt; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
+} else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
 if (!focusRight && aiPanelOn) { focusRight = true; tab = 0; rightManuallyScrolled = false; rightScroll.scrollTo(0, 0); renderFocus(); }
 else if (focusRight && tab == 0) { tab = 1; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 } else {
