@@ -66,6 +66,8 @@ float lineSpacing = 1.55f;
 LinearLayout rightPane, leftPane;
 View dividerView;
 boolean aiFullscreen = false;
+boolean focusRight = false;
+long lrDownAt = 0;
 ScrollView settingsScroll;
 
 void applyTheme() {
@@ -317,6 +319,7 @@ rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 42));
 rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
+renderFocus();
 content.addView(readerView);
 
 LinearLayout footer = new LinearLayout(this);
@@ -462,7 +465,7 @@ int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
-footerHints.setText(aiPanelOn ? "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 音量+/- 滚动右侧 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架" : "↑↓ 上一句/下一句 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
+renderFocus();
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
@@ -809,6 +812,7 @@ renderSettings();
 aiPanelOn = !aiPanelOn;
 saveReadingPrefs();
 if (rightPane != null) rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
+renderFocus();
 if (!aiPanelOn) client.cancel();
 renderSettings();
 } else if (settingsFocus == 7) {
@@ -898,20 +902,18 @@ return super.dispatchKeyEvent(e);
 switch (code) {
 case KeyEvent.KEYCODE_CHANNEL_DOWN:
 case KeyEvent.KEYCODE_PAGE_DOWN:
-case KeyEvent.KEYCODE_VOLUME_DOWN:
 rightManuallyScrolled = true;
 rightScroll.smoothScrollBy(0, rightScroll.getHeight() * 3 / 4);
 return true;
 case KeyEvent.KEYCODE_CHANNEL_UP:
 case KeyEvent.KEYCODE_PAGE_UP:
-case KeyEvent.KEYCODE_VOLUME_UP:
 rightManuallyScrolled = true;
 rightScroll.smoothScrollBy(0, -rightScroll.getHeight() * 3 / 4);
 return true;
-case KeyEvent.KEYCODE_DPAD_DOWN: if (aiFullscreen) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSent(1); return true;
-case KeyEvent.KEYCODE_DPAD_UP: if (aiFullscreen) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSent(-1); return true;
-case KeyEvent.KEYCODE_DPAD_RIGHT: tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); return true;
-case KeyEvent.KEYCODE_DPAD_LEFT: tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); return true;
+case KeyEvent.KEYCODE_DPAD_DOWN: if (aiFullscreen || focusRight) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSent(1); return true;
+case KeyEvent.KEYCODE_DPAD_UP: if (aiFullscreen || focusRight) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSent(-1); return true;
+case KeyEvent.KEYCODE_DPAD_RIGHT: if (e.getRepeatCount() == 0) lrDownAt = System.currentTimeMillis(); return true;
+case KeyEvent.KEYCODE_DPAD_LEFT: if (e.getRepeatCount() == 0) lrDownAt = System.currentTimeMillis(); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
 if (e.getRepeatCount() == 0) okDownAt = System.currentTimeMillis();
@@ -924,6 +926,19 @@ case KeyEvent.KEYCODE_M:
 toggleMark(); return true;
 }
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
+&& (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+boolean longPress = System.currentTimeMillis() - lrDownAt > 500;
+if (longPress && code == KeyEvent.KEYCODE_DPAD_RIGHT && aiPanelOn) {
+focusRight = true; renderFocus(); toast("焦点：拆解，↑↓ 滚动");
+} else if (longPress && code == KeyEvent.KEYCODE_DPAD_LEFT) {
+focusRight = false; renderFocus(); toast("焦点：原文，↑↓ 跳句");
+} else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0);
+} else {
+tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0);
+}
+return true;
+} else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
 if (System.currentTimeMillis() - okDownAt > 600) toggleMark();
 else toggleAiFullscreen();
@@ -932,15 +947,25 @@ return true;
 return super.dispatchKeyEvent(e);
 }
 
+void renderFocus() {
+leftPane.setBackground(focusRight ? null : bg(PANEL, dp(16), LINE));
+rightPane.setBackground(focusRight ? bg(PANEL, dp(16), ACCENT) : null);
+footerHints.setText(aiFullscreen
+? "↑↓ 滚动拆解 ←→ 拆解/翻译·扩展 OK 返回分屏 长按 OK 标记难句"
+: focusRight
+? "焦点：拆解 ↑↓ 滚动拆解 ←→ 切 tab 长按 ← 焦点回原文 OK 全屏 长按 OK 标记"
+: aiPanelOn
+? "焦点：原文 ↑↓ 上一句/下一句 ←→ 切 tab 长按 → 焦点到拆解 OK 全屏 AI 长按 OK 标记 菜单键 设置"
+: "↑↓ 上一句/下一句 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
+}
+
 void toggleAiFullscreen() {
 if (!aiPanelOn) { toast("AI 面板已关闭，菜单键设置里打开"); return; }
 aiFullscreen = !aiFullscreen;
 leftPane.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
 dividerView.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
 rightText.setTextSize(Math.max(16, fontSize - 6) + (aiFullscreen ? 3 : 0));
-footerHints.setText(aiFullscreen
-? "↑↓ 滚动拆解 ←→ 拆解/翻译·扩展 OK 返回分屏 长按 OK 标记难句"
-: "↑↓ 上一句/下一句 ←→ 拆解/翻译·扩展 音量+/- 滚动右侧 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
+renderFocus();
 }
 
 void toggleMark() {
