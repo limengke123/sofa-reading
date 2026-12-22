@@ -927,7 +927,7 @@ toggleMark(); return true;
 }
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-boolean longPress = System.currentTimeMillis() - lrDownAt > 500;
+boolean longPress = System.currentTimeMillis() - lrDownAt > 400;
 if (longPress && code == KeyEvent.KEYCODE_DPAD_RIGHT && aiPanelOn) {
 focusRight = true; renderFocus(); toast("焦点：拆解，↑↓ 滚动");
 } else if (longPress && code == KeyEvent.KEYCODE_DPAD_LEFT) {
@@ -948,6 +948,7 @@ return super.dispatchKeyEvent(e);
 }
 
 void renderFocus() {
+if (leftPane == null || rightPane == null || footerHints == null) return;
 leftPane.setBackground(focusRight ? null : bg(PANEL, dp(16), LINE));
 rightPane.setBackground(focusRight ? bg(PANEL, dp(16), ACCENT) : null);
 footerHints.setText(aiFullscreen
