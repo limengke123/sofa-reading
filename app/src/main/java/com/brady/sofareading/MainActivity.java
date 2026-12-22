@@ -408,7 +408,9 @@ rightScroll.scrollTo(0, 0);
 
 String sectionOf(String full, int which) {
 if (full == null || full.isEmpty()) return "";
-full = full.replace("**", "")
+full = full.replace("**", "").replace("`", "")
+.replace("$\\rightarrow$", "→").replace("\\rightarrow", "→")
+.replaceAll("(?m)^\\s*\\*\\s+", "• ")
 .replaceAll("(?m)^\\s*(拆解)[:：]\\s*", "\u3010$1\u3011\\n")
 .replaceAll("(?m)^\\s*(翻译扩展|翻译|扩展)[:：]\\s*", "\u3010翻译扩展\u3011\\n");
 String[] markers = {"\u3010拆解\u3011", "\u3010翻译扩展\u3011"};
