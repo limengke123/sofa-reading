@@ -475,8 +475,9 @@ if (explainNow) scheduleExplain();
 
 void renderTabs() {
 for (int i = 0; i < 2; i++) {
-tabViews[i].setTextColor(i == tab? BG: MUTED);
-tabViews[i].setBackground(bg(i == tab? ACCENT: PANEL, dp(10), 0));
+boolean rightFocused = focusRight || aiFullscreen;
+tabViews[i].setTextColor(i == tab ? (rightFocused ? BG : TEXT) : MUTED);
+tabViews[i].setBackground(bg(i == tab ? (rightFocused ? ACCENT : PANEL2) : PANEL, dp(10), 0));
 LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tabViews[i].getLayoutParams();
 if (tlp!= null) tlp.rightMargin = dp(10);
 }
@@ -949,8 +950,15 @@ return super.dispatchKeyEvent(e);
 
 void renderFocus() {
 if (leftPane == null || rightPane == null || footerHints == null) return;
-leftPane.setBackground(focusRight ? null : bg(PANEL, dp(16), LINE));
-rightPane.setBackground(focusRight ? bg(PANEL, dp(16), ACCENT) : null);
+leftPane.setBackground(null);
+rightPane.setBackground(null);
+if (sectionTitle != null) {
+int flags = sectionTitle.getPaintFlags();
+sectionTitle.setPaintFlags(focusRight || aiFullscreen
+? flags & ~android.graphics.Paint.UNDERLINE_TEXT_FLAG
+: flags | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+}
+renderTabs();
 footerHints.setText(aiFullscreen
 ? "↑↓ 滚动拆解 ←→ 拆解/翻译·扩展 OK 返回分屏 长按 OK 标记难句"
 : focusRight
