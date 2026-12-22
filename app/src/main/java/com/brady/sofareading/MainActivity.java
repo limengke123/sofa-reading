@@ -928,17 +928,12 @@ toggleMark(); return true;
 }
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-boolean longPress = System.currentTimeMillis() - lrDownAt > 400;
-if (longPress && code == KeyEvent.KEYCODE_DPAD_RIGHT && aiPanelOn) {
-focusRight = true; renderFocus(); toast("焦点：拆解，↑↓ 滚动");
-} else if (longPress && code == KeyEvent.KEYCODE_DPAD_LEFT) {
-focusRight = false; renderFocus(); toast("焦点：原文，↑↓ 跳句");
-} else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-if (!focusRight && tab == 1 && aiPanelOn) { focusRight = true; renderFocus(); }
-else { tab = Math.min(1, tab + 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
+if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+if (!focusRight && aiPanelOn) { focusRight = true; tab = 0; rightManuallyScrolled = false; rightScroll.scrollTo(0, 0); renderFocus(); }
+else if (focusRight && tab == 0) { tab = 1; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 } else {
-if (focusRight && tab == 0) { focusRight = false; renderFocus(); }
-else { tab = Math.max(0, tab - 1); rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
+if (focusRight && tab == 1) { tab = 0; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
+else if (focusRight) { focusRight = false; renderFocus(); }
 }
 return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
@@ -964,9 +959,9 @@ renderTabs();
 footerHints.setText(aiFullscreen
 ? "↑↓ 滚动拆解 ←→ 拆解/翻译·扩展 OK 返回分屏 长按 OK 标记难句"
 : focusRight
-? "焦点：拆解 ↑↓ 滚动拆解 ←→ 切 tab 长按 ← 焦点回原文 OK 全屏 长按 OK 标记"
+? "焦点：拆解 ↑↓ 滚动 ←→ 切换焦点/tab OK 全屏 长按 OK 标记"
 : aiPanelOn
-? "焦点：原文 ↑↓ 上一句/下一句 ←→ 切 tab 长按 → 焦点到拆解 OK 全屏 AI 长按 OK 标记 菜单键 设置"
+? "焦点：原文 ↑↓ 上一句/下一句 → 焦点到拆解 OK 全屏 AI 长按 OK 标记 菜单键 设置"
 : "↑↓ 上一句/下一句 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
 }
 
