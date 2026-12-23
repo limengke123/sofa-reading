@@ -88,6 +88,11 @@ public class Epub {
             for (String path : spine) {
                 String html = readText(zip, entries.get(path));
                 if (html == null) continue;
+                String lowerPath = path.toLowerCase();
+                if (lowerPath.matches(".*(cover|titlepage|title-page|copyright|toc|nav|colophon|frontmatter).*\\.x?html?$")
+                        || html.matches("(?is).*epub:type\\s*=\\s*\"(frontmatter|cover|titlepage|copyright-page|toc)\".*")) {
+                    continue;
+                }
                 section = extractBlocks(html, section, book);
             }
         }
@@ -98,27 +103,46 @@ public class Epub {
     static String extractBlocks(String html, String section, Book book) {
         html = html.replaceAll("(?is)<script.*?</script>", " ")
                    .replaceAll("(?is)<style.*?</style>", " ")
-                   .replaceAll("(?is)<head.*?</head>", " ");
-        Pattern block = Pattern.compile("(?is)<(h[1-6]|p|li|blockquote|pre)(\\s[^>]*)?>(.*?)</\\1>");
-        Matcher m = block.matcher(html);
+                   .replaceAll("(?is)<head.*?</head>", " ")
+                   .replaceAll("(?is)<a[^>]*epub:type\\s*=\\s*\"noteref\"[^>]*>.*?</a>", " ")
+                   .replaceAll("(?is)<sup[^>]*>.*?</sup>", " ");
+        // Stack-based block extraction: text goes to the innermost block,
+        // so <blockquote><p>..</p></blockquote> yields the paragraph once.
+        Pattern token = Pattern.compile("(?is)<(/?)(h[1-6]|p|li|blockquote|pre)(\\s[^>]*)?>");
+        Matcher m = token.matcher(html);
+        List<String[]> stack = new ArrayList<>(); // [tag, text]
+        int last = 0;
         boolean found = false;
         while (m.find()) {
-            String tag = m.group(1).toLowerCase();
-            String text = cleanText(m.group(3));
-            if (text.isEmpty()) continue;
-            found = true;
-            if (tag.startsWith("h")) {
-                section = text;
-                continue;
-            }
-            if (text.length() < 2) continue;
-            ParaData p = new ParaData();
-            p.section = section;
-            p.text = text;
-            p.sentences = splitSentences(text);
-            if (!p.sentences.isEmpty()) {
-                book.paras.add(p);
-                book.wordCount += text.split("\\s+").length;
+            String between = html.substring(last, m.start());
+            if (!stack.isEmpty()) stack.get(stack.size() - 1)[1] += " " + between;
+            last = m.end();
+            String tag = m.group(2).toLowerCase();
+            if (m.group(1).isEmpty()) {
+                stack.add(new String[]{tag, ""});
+            } else {
+                // pop up to and including the matching tag (tolerates malformed nesting)
+                for (int i = stack.size() - 1; i >= 0; i--) {
+                    String[] ctx = stack.remove(i);
+                    String text = cleanText(ctx[1]);
+                    if (ctx[0].startsWith("h")) {
+                        if (!text.isEmpty()) section = text;
+                    } else if (text.length() >= 2 && !text.equals(section)
+                            && !text.matches("^\\d{1,4}$")
+                            && (book.paras.isEmpty()
+                                || !book.paras.get(book.paras.size() - 1).text.equals(text))) {
+                        ParaData pd = new ParaData();
+                        pd.section = section;
+                        pd.text = text;
+                        pd.sentences = splitSentences(text);
+                        if (!pd.sentences.isEmpty()) {
+                            book.paras.add(pd);
+                            book.wordCount += text.split("\\s+").length;
+                            found = true;
+                        }
+                    }
+                    if (ctx[0].equals(tag)) break;
+                }
             }
         }
         if (!found) {
@@ -126,11 +150,11 @@ public class Epub {
             for (String line : text.split("\n")) {
                 line = line.trim();
                 if (line.length() < 20) continue;
-                ParaData p = new ParaData();
-                p.section = section;
-                p.text = line;
-                p.sentences = splitSentences(line);
-                if (!p.sentences.isEmpty()) book.paras.add(p);
+                ParaData pd = new ParaData();
+                pd.section = section;
+                pd.text = line;
+                pd.sentences = splitSentences(line);
+                if (!pd.sentences.isEmpty()) book.paras.add(pd);
             }
         }
         return section;

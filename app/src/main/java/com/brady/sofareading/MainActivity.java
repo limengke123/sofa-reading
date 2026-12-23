@@ -144,7 +144,8 @@ TextToSpeech tts;
 SharedPreferences prefs;
 
 LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows, tocView, tocRows;
-ScrollView tocScroll;
+ScrollView tocScroll, shelfScroll;
+final Map<String, android.graphics.Bitmap> coverCache = new HashMap<>();
 boolean tocOpen = false;
 int tocFocus = 0;
 final List<String> tocNames = new ArrayList<>();
@@ -287,7 +288,7 @@ root.addView(content, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 // shelf
 shelfView = new LinearLayout(this);
 shelfView.setOrientation(LinearLayout.VERTICAL);
-shelfView.setGravity(Gravity.CENTER_VERTICAL);
+shelfView.setPadding(0, dp(18), 0, 0);
 TextView st = tv("继续精读", 40, TEXT); st.setTypeface(Typeface.DEFAULT_BOLD);
 shelfView.addView(st);
 TextView ss = tv("上下键选文章，OK 继续上次读到的地方", 17, MUTED);
@@ -295,7 +296,11 @@ ss.setPadding(0, dp(6), 0, dp(24));
 shelfView.addView(ss);
 cardsBox = new LinearLayout(this);
 cardsBox.setOrientation(LinearLayout.VERTICAL);
-shelfView.addView(cardsBox);
+cardsBox.setPadding(dp(6), dp(6), dp(6), dp(24));
+shelfScroll = new ScrollView(this);
+shelfScroll.setVerticalScrollBarEnabled(false);
+shelfScroll.addView(cardsBox);
+shelfView.addView(shelfScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 content.addView(shelfView);
 
 // reader: left 58 / right 42
@@ -456,7 +461,19 @@ card.setLayoutParams(clp);
 if (a.coverPath != null) {
 try {
 ImageView cover = new ImageView(this);
-cover.setImageBitmap(BitmapFactory.decodeFile(a.coverPath));
+android.graphics.Bitmap thumb = coverCache.get(a.coverPath);
+if (thumb == null) {
+BitmapFactory.Options bounds = new BitmapFactory.Options();
+bounds.inJustDecodeBounds = true;
+BitmapFactory.decodeFile(a.coverPath, bounds);
+int sample = 1;
+while (bounds.outWidth / (sample * 2) >= dp(54) && bounds.outHeight / (sample * 2) >= dp(76)) sample *= 2;
+BitmapFactory.Options opts = new BitmapFactory.Options();
+opts.inSampleSize = sample;
+thumb = BitmapFactory.decodeFile(a.coverPath, opts);
+if (thumb != null) coverCache.put(a.coverPath, thumb);
+}
+cover.setImageBitmap(thumb);
 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
 LinearLayout.LayoutParams covLp = lp(dp(54), dp(76), 0);
 covLp.rightMargin = dp(20);
@@ -496,6 +513,17 @@ cont.setGravity(Gravity.END);
 card.addView(cont);
 cardsBox.addView(card);
 }
+if (shelfScroll != null) shelfScroll.post(() -> {
+if (focusIdx < cardsBox.getChildCount()) {
+View card = cardsBox.getChildAt(focusIdx);
+int top = card.getTop();
+int bottom = card.getBottom();
+int viewTop = shelfScroll.getScrollY();
+int viewBottom = viewTop + shelfScroll.getHeight();
+if (top < viewTop) shelfScroll.smoothScrollTo(0, Math.max(0, top - dp(12)));
+else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll.getHeight() + dp(12));
+}
+});
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
 footerHints.setText("↑↓ 选择　OK 打开　菜单键 设置" + (nasStatus.isEmpty() ? "" : "　·　" + nasStatus));
 footerPos.setText("");
@@ -864,6 +892,8 @@ return d;
 }
 void loadLocalBooks() {
 io.execute(() -> {
+java.io.File[] parts = booksDir().listFiles((d, n) -> n.toLowerCase().endsWith(".part"));
+if (parts != null) for (java.io.File pf : parts) pf.delete();
 java.io.File[] files = booksDir().listFiles((d, n) -> n.toLowerCase().endsWith(".epub"));
 if (files == null) return;
 List<Article> loaded = new ArrayList<>();
@@ -974,16 +1004,35 @@ try {
 String fileName = java.net.URLDecoder.decode(
 target.remoteUrl.substring(target.remoteUrl.lastIndexOf('/') + 1), "UTF-8");
 java.io.File dest = new java.io.File(booksDir(), fileName);
+java.io.File part = new java.io.File(booksDir(), fileName + ".part");
 java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(target.remoteUrl).openConnection();
 c.setRequestProperty("Authorization", nasAuth());
 c.setConnectTimeout(8000);
 c.setReadTimeout(30000);
 if (c.getResponseCode() >= 400) throw new Exception("下载失败，NAS 返回 " + c.getResponseCode());
-try (InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(dest)) {
+long total = c.getContentLengthLong();
+if (total <= 0) total = target.remoteSize;
+long done = 0;
+int lastPct = -1;
+try (InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
 byte[] buf = new byte[16384];
 int n;
-while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+while ((n = in.read(buf)) > 0) {
+out.write(buf, 0, n);
+done += n;
+if (total > 0) {
+int pct = (int) (done * 100 / total);
+if (pct >= lastPct + 5 || pct == 100) {
+lastPct = pct;
+final int showPct = pct;
+ui.post(() -> toast("下载《" + target.title + "》" + showPct + "%"));
 }
+}
+}
+}
+if (dest.exists()) dest.delete();
+if (!part.renameTo(dest)) throw new Exception("保存下载文件失败");
+ui.post(() -> toast("下载完成，正在解析…"));
 Article parsed = articleFromEpub(dest, fileName);
 parsed.remoteUrl = target.remoteUrl;
 ui.post(() -> {
@@ -993,6 +1042,11 @@ toast("下载完成，共 " + parsed.paras.size() + " 段");
 openArticle();
 });
 } catch (Exception e) {
+try {
+String fn = java.net.URLDecoder.decode(
+target.remoteUrl.substring(target.remoteUrl.lastIndexOf('/') + 1), "UTF-8");
+new java.io.File(booksDir(), fn + ".part").delete();
+} catch (Exception ignored) {}
 ui.post(() -> toast("打开失败：" + e.getMessage()));
 }
 });
