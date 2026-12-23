@@ -22,6 +22,15 @@ public class CacheDb extends SQLiteOpenHelper {
             return c.moveToFirst() ? c.getString(0) : null;
         }
     }
+    /** Legacy entries were keyed per model; find the newest for a sentence prefix. */
+    public synchronized String getByPrefix(String prefix) {
+        try (Cursor cur = getReadableDatabase().query("explanations", new String[]{"body"},
+                "substr(k,1,?)=? AND k LIKE '%|v4'",
+                new String[]{String.valueOf(prefix.length()), prefix},
+                null, null, "ts DESC", "1")) {
+            return cur.moveToFirst() ? cur.getString(0) : null;
+        }
+    }
     public synchronized void put(String key, String body) {
         ContentValues v = new ContentValues();
         v.put("k", key); v.put("body", body); v.put("ts", System.currentTimeMillis());
