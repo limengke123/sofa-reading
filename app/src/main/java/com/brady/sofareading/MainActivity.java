@@ -683,8 +683,6 @@ if (current) {
 currentSpanStart = start;
 sb.setSpan(new ForegroundColorSpan(TEXT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 sb.setSpan(new BackgroundColorSpan(HIGHLIGHT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new RelativeSizeSpan(1.04f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (pi == para) {
 sb.setSpan(new ForegroundColorSpan(past ? SENT_PAST : SENT_NEXT),
 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -703,8 +701,14 @@ paraText.setText(sb);
 paraText.post(() -> {
 if (paraText.getLayout() != null) {
 int line = paraText.getLayout().getLineForOffset(currentSpanStart);
-int y = paraText.getLayout().getLineTop(line) - (int) (paraScroll.getHeight() * 0.38f);
+int lineTop = paraText.getLayout().getLineTop(line) + paraText.getPaddingTop();
+int viewH = paraScroll.getHeight();
+int scrollY = paraScroll.getScrollY();
+int rel = lineTop - scrollY;
+if (rel < viewH * 0.18f || rel > viewH * 0.62f) {
+int y = lineTop - (int) (viewH * 0.38f);
 paraScroll.smoothScrollTo(0, Math.max(0, y));
+}
 }
 });
 renderFocus();
