@@ -784,9 +784,10 @@ if (on) loadingView.start(); else loadingView.stop();
 void toast(String msg) {
 if (toastText == null) return;
 toastText.setText(msg);
+toastText.bringToFront();
 toastText.animate().cancel();
 toastText.setAlpha(1f);
-toastText.animate().alpha(0f).setStartDelay(1600).setDuration(400).start();
+toastText.animate().alpha(0f).setStartDelay(3500).setDuration(400).start();
 }
 
 
@@ -1026,9 +1027,31 @@ public void onError(String message) {}
 
 
 // ---------- NAS (WebDAV) + EPUB ----------
+java.net.HttpURLConnection openNas(String url) throws Exception {
+java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+if (c instanceof javax.net.ssl.HttpsURLConnection) {
+// Home NAS uses a self-signed certificate for its LAN IP; accept it for
+// this user-configured NAS address only.
+javax.net.ssl.TrustManager[] trustAll = new javax.net.ssl.TrustManager[]{
+new javax.net.ssl.X509TrustManager() {
+public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String authType) {}
+public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String authType) {}
+public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+}};
+javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLS");
+sc.init(null, trustAll, new java.security.SecureRandom());
+javax.net.ssl.HttpsURLConnection hc = (javax.net.ssl.HttpsURLConnection) c;
+hc.setSSLSocketFactory(sc.getSocketFactory());
+hc.setHostnameVerifier((hostname, session) -> true);
+}
+return c;
+}
 String nasBase() {
 String host = nasHost.trim();
-if (!host.startsWith("http://") && !host.startsWith("https://")) host = "http://" + host;
+if (!host.startsWith("http://") && !host.startsWith("https://")) {
+    // Synology WebDAV: 5005 = HTTP, 5006 = HTTPS
+    host = (host.endsWith(":5006") ? "https://" : "http://") + host;
+}
 while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
 String path = nasPath.trim();
 if (!path.startsWith("/")) path = "/" + path;
@@ -1105,8 +1128,15 @@ saveNasPrefs();
 if (announce) toast("正在扫描 NAS 书库…");
 io.execute(() -> {
 try {
-java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(nasBase() + "/").openConnection();
+java.net.HttpURLConnection c = openNas(nasBase() + "/");
+try {
 c.setRequestMethod("PROPFIND");
+} catch (java.net.ProtocolException pe) {
+// Android's HttpURLConnection rejects WebDAV methods; set the field directly.
+java.lang.reflect.Field mf = java.net.HttpURLConnection.class.getDeclaredField("method");
+mf.setAccessible(true);
+mf.set(c, "PROPFIND");
+}
 c.setRequestProperty("Depth", "1");
 c.setRequestProperty("Authorization", nasAuth());
 c.setConnectTimeout(6000);
@@ -1143,7 +1173,7 @@ if (announce) toast(found.isEmpty() ? "NAS 文件夹里没找到 EPUB" : "扫描
 });
 } catch (Exception e) {
 ui.post(() -> {
-nasStatus = "NAS 未连接";
+nasStatus = "NAS 未连接：" + e.getMessage();
 if (!inReader) renderShelf();
 if (announce) toast("扫描失败：" + e.getMessage());
 });
@@ -1166,7 +1196,7 @@ String fileName = java.net.URLDecoder.decode(
 target.remoteUrl.substring(target.remoteUrl.lastIndexOf('/') + 1), "UTF-8");
 java.io.File dest = new java.io.File(booksDir(), fileName);
 java.io.File part = new java.io.File(booksDir(), fileName + ".part");
-java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(target.remoteUrl).openConnection();
+java.net.HttpURLConnection c = openNas(target.remoteUrl);
 c.setRequestProperty("Authorization", nasAuth());
 c.setConnectTimeout(8000);
 c.setReadTimeout(30000);
