@@ -865,6 +865,18 @@ i++;
 void scheduleExplain() {
 rightManuallyScrolled = false;
 if (!aiPanelOn) { setLoading(false); return; }
+if (readerFullscreen) {
+// pure reading: never call the AI while the panel is hidden.
+// Cached text still loads so exiting fullscreen is instant when available.
+generation++;
+client.cancel();
+String cachedFs = cache.get(cacheKey(para, sent));
+currentExplanation = cachedFs != null ? cachedFs : "";
+explanationDone = cachedFs != null;
+setLoading(false);
+renderTabs();
+return;
+}
 final int gen = ++generation;
 client.cancel();
 // Cache first, synchronously: returning to an explained sentence shows it
@@ -1639,6 +1651,7 @@ renderFocus();
 
 void toggleReaderFullscreen() {
 readerFullscreen = !readerFullscreen;
+if (readerFullscreen) { generation++; client.cancel(); setLoading(false); }
 rightPane.setVisibility(readerFullscreen ? View.GONE : (aiPanelOn ? View.VISIBLE : View.GONE));
 dividerView.setVisibility(readerFullscreen ? View.GONE : View.VISIBLE);
 if (readerFullscreen) {
@@ -1649,6 +1662,7 @@ leftPane.setPadding(0, dp(10), dp(28), 0);
 }
 renderPara(false);
 renderFocus();
+if (!readerFullscreen) scheduleExplain();
 }
 
 void toggleMark() {
