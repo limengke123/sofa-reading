@@ -122,6 +122,10 @@ if (settingsOpen) {
 settingsView.setVisibility(View.VISIBLE);
 renderSettings();
 }
+if (tocOpen && art != null) {
+tocView.setVisibility(View.VISIBLE);
+renderToc();
+}
 }
 
 static class Para { String section; String text; List<String> sentences = new ArrayList<>();}
@@ -139,7 +143,12 @@ OllamaClient client = new OllamaClient();
 TextToSpeech tts;
 SharedPreferences prefs;
 
-LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows;
+LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows, tocView, tocRows;
+ScrollView tocScroll;
+boolean tocOpen = false;
+int tocFocus = 0;
+final List<String> tocNames = new ArrayList<>();
+final List<Integer> tocParas = new ArrayList<>();
 boolean settingsOpen = false;
 String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass = "";
 String nasStatus = "";
@@ -388,6 +397,28 @@ settingsView.addView(settingsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(
 FrameLayout.LayoutParams settingsLp = new FrameLayout.LayoutParams(dp(860),
 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
 content.addView(settingsView, settingsLp);
+
+tocView = new LinearLayout(this);
+tocView.setOrientation(LinearLayout.VERTICAL);
+tocView.setBackground(bg(PANEL, dp(20), LINE));
+tocView.setPadding(dp(32), dp(28), dp(32), dp(28));
+tocView.setVisibility(View.GONE);
+TextView tocTitle = tv("目录", 28, TEXT);
+tocTitle.setTypeface(Typeface.DEFAULT_BOLD);
+tocView.addView(tocTitle);
+TextView tocHint = tv("↑↓ 选章　OK 跳转　← 关闭", 15, MUTED);
+tocHint.setPadding(0, dp(6), 0, dp(18));
+tocView.addView(tocHint);
+tocRows = new LinearLayout(this);
+tocRows.setOrientation(LinearLayout.VERTICAL);
+tocScroll = new ScrollView(this);
+tocScroll.setVerticalScrollBarEnabled(false);
+tocScroll.addView(tocRows);
+tocView.addView(tocScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+FrameLayout.LayoutParams tocLp = new FrameLayout.LayoutParams(dp(580),
+ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+tocLp.topMargin = dp(8); tocLp.bottomMargin = dp(8);
+content.addView(tocView, tocLp);
 
 toastText = tv("", 16, TEXT);
 toastText.setGravity(Gravity.CENTER);
@@ -1164,6 +1195,88 @@ return true;
 }
 }
 
+
+// ---------- table of contents ----------
+void buildChapters() {
+tocNames.clear();
+tocParas.clear();
+String last = null;
+for (int i = 0; i < art.paras.size(); i++) {
+String s = art.paras.get(i).section;
+if (s == null) s = "";
+if (!s.equals(last)) {
+if (!s.isEmpty()) { tocNames.add(s); tocParas.add(i); }
+else if (i == 0) { tocNames.add("开头"); tocParas.add(0); }
+last = s;
+}
+}
+if (tocNames.isEmpty()) { tocNames.add(art.title); tocParas.add(0); }
+}
+void openToc() {
+buildChapters();
+tocFocus = 0;
+for (int i = 0; i < tocParas.size(); i++) if (tocParas.get(i) <= para) tocFocus = i;
+tocOpen = true;
+tocView.setVisibility(View.VISIBLE);
+renderToc();
+}
+void closeToc() {
+tocOpen = false;
+tocView.setVisibility(View.GONE);
+}
+void renderToc() {
+tocRows.removeAllViews();
+int current = 0;
+for (int i = 0; i < tocParas.size(); i++) if (tocParas.get(i) <= para) current = i;
+for (int i = 0; i < tocNames.size(); i++) {
+LinearLayout row = new LinearLayout(this);
+row.setGravity(Gravity.CENTER_VERTICAL);
+row.setPadding(dp(18), dp(12), dp(18), dp(12));
+row.setBackground(bg(i == tocFocus ? PANEL2 : PANEL, dp(12), i == tocFocus ? ACCENT : 0));
+LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+rlp.bottomMargin = dp(6);
+row.setLayoutParams(rlp);
+TextView name = tv((i == current ? "● " : "") + tocNames.get(i), 19,
+i == current ? ACCENT : i == tocFocus ? TEXT : MUTED);
+name.setSingleLine(true);
+name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+row.addView(name, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+int pct = art.paras.isEmpty() ? 0 : tocParas.get(i) * 100 / art.paras.size();
+row.addView(tv(pct + "%", 15, MUTED));
+tocRows.addView(row);
+}
+tocScroll.post(() -> {
+if (tocFocus < tocRows.getChildCount()) {
+View row = tocRows.getChildAt(tocFocus);
+int y = row.getTop() - tocScroll.getHeight() / 3;
+tocScroll.smoothScrollTo(0, Math.max(0, y));
+}
+});
+}
+boolean handleTocKey(int code) {
+switch (code) {
+case KeyEvent.KEYCODE_DPAD_DOWN:
+tocFocus = Math.min(tocNames.size() - 1, tocFocus + 1); renderToc(); return true;
+case KeyEvent.KEYCODE_DPAD_UP:
+tocFocus = Math.max(0, tocFocus - 1); renderToc(); return true;
+case KeyEvent.KEYCODE_DPAD_CENTER:
+case KeyEvent.KEYCODE_ENTER:
+para = tocParas.get(tocFocus);
+sent = 0;
+closeToc();
+renderPara(true);
+return true;
+case KeyEvent.KEYCODE_DPAD_LEFT:
+case KeyEvent.KEYCODE_BACK:
+case KeyEvent.KEYCODE_ESCAPE:
+closeToc();
+return true;
+default:
+return true;
+}
+}
+
 // ---------- remote ----------
 void moveSent(int d) { moveSentSteps(d, 1); }
 void moveSentSteps(int d, int steps) {
@@ -1190,6 +1303,12 @@ int code = e.getKeyCode();
 if (e.getAction() == KeyEvent.ACTION_DOWN) pokeFooter();
 if (settingsOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
 return handleSettingsKey(code);
+}
+if (tocOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
+return handleTocKey(code);
+}
+if (tocOpen && e.getAction() == KeyEvent.ACTION_UP) {
+return true;
 }
 if (e.getAction() == KeyEvent.ACTION_DOWN
 && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SETTINGS)) {
@@ -1246,6 +1365,7 @@ else if (focusRight && tab == 0) { tab = 1; rightManuallyScrolled = false; rende
 } else {
 if (focusRight && tab == 1) { tab = 0; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 else if (focusRight) { focusRight = false; renderFocus(); }
+else openToc();
 }
 return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
@@ -1285,7 +1405,7 @@ footerHints.setText(aiFullscreen
 : focusRight
 ? "↑↓ 滚动拆解　← 返回正文　→ 翻译·扩展"
 : aiPanelOn
-? "↑↓ 跳句　→ 拆解　OK 全屏 AI"
+? "↑↓ 跳句　← 目录　→ 拆解　OK 全屏"
 : "↑↓ 跳句　菜单键 设置　返回 书架");
 pokeFooter();
 }
