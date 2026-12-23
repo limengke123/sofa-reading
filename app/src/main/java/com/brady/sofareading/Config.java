@@ -10,6 +10,8 @@ public final class Config {
     // Presets: name, type, baseUrl, default model. All fields remain editable.
     public static final String[][] PRESETS = {
         {"本地 Ollama (Mac)", TYPE_OLLAMA, "http://192.168.6.105:11434", "gemma4:e4b-mlx"},
+        // MegaSeek: third-party free lane, key entered on the TV only, never in code.
+        {"MegaSeek（免费）", TYPE_OPENAI, "https://api.megaseek.dev/v1", "deepseek-v4.1-flash"},
         {"DeepSeek", TYPE_OPENAI, "https://api.deepseek.com/v1", "deepseek-chat"},
         {"通义千问", TYPE_OPENAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
         {"OpenAI", TYPE_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"},
