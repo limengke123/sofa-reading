@@ -140,13 +140,16 @@ LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows;
 boolean settingsOpen = false;
 boolean rightManuallyScrolled = false;
 int settingsFocus = 0;
-TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText;
+TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta;
+View progressTrack, progressFill;
+LinearLayout footerBar;
 LoadingView loadingView;
 ScrollView paraScroll, rightScroll;
 TextView[] tabViews = new TextView[2];
 static final String[] TABS = {"拆解", "翻译·扩展"};
 
 boolean inReader = false;
+final Runnable footerFade = () -> { if (footerBar != null && inReader) footerBar.animate().alpha(0.35f).setDuration(600).start(); };
 int focusIdx = 0, para = 0, sent = 0, tab = 0;
 Article art;
 String currentExplanation = "";
@@ -247,7 +250,16 @@ View buildUi() {
 LinearLayout root = new LinearLayout(this);
 root.setOrientation(LinearLayout.VERTICAL);
 root.setBackgroundColor(BG);
-root.setPadding(dp(48), dp(24), dp(48), dp(18));
+root.setPadding(dp(48), dp(16), dp(48), dp(16));
+progressTrack = new FrameLayout(this);
+progressTrack.setBackgroundColor(LINE);
+progressFill = new View(this);
+progressFill.setBackgroundColor(ACCENT);
+((FrameLayout) progressTrack).addView(progressFill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
+progressTrack.setVisibility(View.GONE);
+LinearLayout.LayoutParams progressLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), 0);
+progressLp.bottomMargin = dp(14);
+root.addView(progressTrack, progressLp);
 
 FrameLayout content = new FrameLayout(this);
 root.addView(content, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -275,9 +287,16 @@ LinearLayout left = new LinearLayout(this);
 leftPane = left;
 left.setOrientation(LinearLayout.VERTICAL);
 left.setPadding(0, dp(10), dp(28), 0);
-sectionTitle = tv("", 20, ACCENT);
+LinearLayout readerHeader = new LinearLayout(this);
+readerHeader.setGravity(Gravity.CENTER_VERTICAL);
+sectionTitle = tv("", 19, ACCENT);
 sectionTitle.setTypeface(Typeface.DEFAULT_BOLD);
-left.addView(sectionTitle);
+sectionTitle.setSingleLine(true);
+sectionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+readerHeader.addView(sectionTitle, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+readerMeta = tv("", 15, MUTED);
+readerHeader.addView(readerMeta);
+left.addView(readerHeader);
 paraScroll = new ScrollView(this);
 paraScroll.setVerticalScrollBarEnabled(false);
 paraText = tv("", 27, TEXT);
@@ -307,7 +326,7 @@ tabs.addView(tabViews[i]);
 right.addView(tabs);
 loadingView = new LoadingView(this);
 loadingView.setVisibility(View.GONE);
-LinearLayout.LayoutParams loadLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(54), 0);
+LinearLayout.LayoutParams loadLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(104), 0);
 loadLp.topMargin = dp(14);
 right.addView(loadingView, loadLp);
 rightScroll = new ScrollView(this);
@@ -319,14 +338,21 @@ rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 42));
 rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
+if (aiFullscreen && aiPanelOn) {
+left.setVisibility(View.GONE);
+divider.setVisibility(View.GONE);
+int side = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels * 14 / 100);
+right.setPadding(side, dp(10), side, 0);
+}
 renderFocus();
 content.addView(readerView);
 
 LinearLayout footer = new LinearLayout(this);
-footer.setPadding(0, dp(14), 0, 0);
-footerHints = tv("", 15, MUTED);
+footerBar = footer;
+footer.setPadding(0, dp(12), 0, 0);
+footerHints = tv("", 17, MUTED);
 footer.addView(footerHints, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-footerPos = tv("", 15, TEXT);
+footerPos = tv("", 16, TEXT);
 footer.addView(footerPos);
 root.addView(footer);
 
@@ -379,6 +405,8 @@ card.setOrientation(LinearLayout.HORIZONTAL);
 card.setGravity(Gravity.CENTER_VERTICAL);
 card.setPadding(dp(24), dp(18), dp(24), dp(18));
 card.setBackground(bg(i == focusIdx? PANEL2: PANEL, dp(16), i == focusIdx? ACCENT: 0));
+card.setScaleX(i == focusIdx ? 1.008f : 1f);
+card.setScaleY(i == focusIdx ? 1.02f : 1f);
 LinearLayout.LayoutParams clp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
 ViewGroup.LayoutParams.WRAP_CONTENT, 0);
 clp.bottomMargin = dp(14);
@@ -388,7 +416,24 @@ texts.setOrientation(LinearLayout.VERTICAL);
 TextView title = tv(a.title, 24, TEXT);
 title.setTypeface(Typeface.DEFAULT_BOLD);
 texts.addView(title);
-texts.addView(tv(a.author + " · " + a.wordCount + " 词 · " + a.paras.size() + " 段", 15, MUTED));
+int marks = cache.countMarks(a.id + "|");
+texts.addView(tv(a.author + " · " + a.wordCount + " 词 · " + a.paras.size() + " 段"
++ (marks > 0 ? " · 已标记 " + marks + " 句" : ""), 15, MUTED));
+FrameLayout track = new FrameLayout(this);
+track.setBackground(bg(LINE, dp(3), 0));
+View fill = new View(this);
+fill.setBackground(bg(ACCENT, dp(3), 0));
+track.addView(fill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
+LinearLayout.LayoutParams trackLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(5), 0);
+trackLp.topMargin = dp(14);
+trackLp.rightMargin = dp(36);
+texts.addView(track, trackLp);
+final int pctFinal = pct;
+track.post(() -> {
+FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) fill.getLayoutParams();
+flp.width = track.getWidth() * pctFinal / 100;
+fill.setLayoutParams(flp);
+});
 card.addView(texts, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 TextView cont = tv((savedPara > 0? "继续第 " + (savedPara + 1) + " 段": "开始阅读")
 + "\n" + pct + "%", 16, ACCENT);
@@ -396,8 +441,10 @@ cont.setGravity(Gravity.END);
 card.addView(cont);
 cardsBox.addView(card);
 }
-footerHints.setText("↑↓ 选择 OK 继续阅读 菜单键 设置");
+if (progressTrack != null) progressTrack.setVisibility(View.GONE);
+footerHints.setText("↑↓ 选择　OK 继续阅读　菜单键 设置");
 footerPos.setText("");
+pokeFooter();
 }
 
 void openArticle() {
@@ -411,20 +458,30 @@ renderPara(true);
 }
 
 String cacheKey(int p, int s) {
-return art.id + "|" + p + ":" + s + "|" + Config.type + "|" + Config.model + "|v3";
+return art.id + "|" + p + ":" + s + "|" + Config.type + "|" + Config.model + "|v4";
 }
 String markKey(int p, int s) { return art.id + "|" + p + ":" + s;}
 
 void renderPara(boolean explainNow) {
 Para p = art.paras.get(para);
-sectionTitle.setText(p.section == null || p.section.isEmpty() ? art.title : p.section);
+sectionTitle.setText(art.title + (p.section == null || p.section.isEmpty() || p.section.equals(art.title) ? "" : "  ·  " + p.section));
+if (readerMeta != null) readerMeta.setText(Math.round((para + 1) * 100f / art.paras.size()) + "%");
+if (progressTrack != null) {
+progressTrack.setVisibility(View.VISIBLE);
+progressTrack.post(() -> {
+FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) progressFill.getLayoutParams();
+flp.width = progressTrack.getWidth() * (para + 1) / art.paras.size();
+progressFill.setLayoutParams(flp);
+});
+}
 SpannableStringBuilder sb = new SpannableStringBuilder();
 int from = Math.max(0, para - 4);
 int to = Math.min(art.paras.size() - 1, para + 8);
 String lastSection = null;
 for (int pi = from; pi <= to; pi++) {
 Para pp = art.paras.get(pi);
-if (pp.section != null && !pp.section.isEmpty() && !pp.section.equals(lastSection)) {
+if (pp.section != null && !pp.section.isEmpty() && !pp.section.equals(lastSection)
+&& !(pi <= para && pp.section.equals(p.section))) {
 lastSection = pp.section;
 int hs = sb.length();
 sb.append(pp.section).append("\n");
@@ -442,12 +499,13 @@ if (current) {
 currentSpanStart = start;
 sb.setSpan(new ForegroundColorSpan(TEXT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 sb.setSpan(new BackgroundColorSpan(HIGHLIGHT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new RelativeSizeSpan(1.06f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new RelativeSizeSpan(1.04f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (pi == para) {
 sb.setSpan(new ForegroundColorSpan(past ? SENT_PAST : SENT_NEXT),
 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else {
-sb.setSpan(new ForegroundColorSpan(SENT_FAR), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new ForegroundColorSpan(Math.abs(pi - para) <= 1 ? SENT_NEXT : SENT_FAR), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
 if (cache.isMarked(markKey(pi, i))) {
 sb.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -461,14 +519,14 @@ paraText.setText(sb);
 paraText.post(() -> {
 if (paraText.getLayout() != null) {
 int line = paraText.getLayout().getLineForOffset(currentSpanStart);
-int y = paraText.getLayout().getLineTop(line) - paraScroll.getHeight() / 3;
+int y = paraText.getLayout().getLineTop(line) - (int) (paraScroll.getHeight() * 0.38f);
 paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
 renderFocus();
 footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
-prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).apply();
+prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).putLong(art.id + ":last", System.currentTimeMillis()).apply();
 renderTabs();
 if (explainNow) scheduleExplain();
 }
@@ -536,8 +594,14 @@ boolean isQuote = trimmed.startsWith("> ");
 boolean isBullet = trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ");
 java.util.regex.Matcher num = java.util.regex.Pattern.compile("^(\\d+)[.、)]\\s+").matcher(trimmed);
 boolean isNumbered = num.find();
+boolean isRule = trimmed.matches("-{3,}|\\*{3,}|_{3,}");
+boolean isExample = trimmed.startsWith("例句") || trimmed.startsWith("Example");
 String content = trimmed;
-if (isHeading) content = trimmed.substring(heading + 1).trim();
+if (isRule) content = "────────────────";
+else if (isHeading) {
+if (out.length() > 0) out.append("\n");
+content = trimmed.substring(heading + 1).trim();
+}
 else if (isQuote) content = trimmed.substring(2).trim();
 else if (isBullet) content = "•  " + trimmed.substring(2).trim();
 else if (isNumbered) content = num.group(1) + ".  " + trimmed.substring(num.end()).trim();
@@ -547,10 +611,18 @@ int lineEnd = out.length();
 if (isHeading) {
 out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new ForegroundColorSpan(ACCENT), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new RelativeSizeSpan(heading <= 2 ? 1.18f : 1.08f), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-} else if (isQuote) {
-out.setSpan(new android.text.style.StyleSpan(Typeface.ITALIC), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new ForegroundColorSpan(MUTED), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new RelativeSizeSpan(heading <= 2 ? 1.16f : 1.08f), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new BackgroundColorSpan(PANEL2), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else if (isQuote || isExample) {
+out.setSpan(new android.text.style.LeadingMarginSpan.Standard(dp(18), dp(18)), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new BackgroundColorSpan(PANEL2), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new ForegroundColorSpan(TEXT), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else if (isBullet || isNumbered) {
+out.setSpan(new android.text.style.LeadingMarginSpan.Standard(dp(8), dp(28)), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+if (lineEnd > lineStart) out.setSpan(new ForegroundColorSpan(ACCENT), lineStart, lineStart + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else if (isRule) {
+out.setSpan(new ForegroundColorSpan(LINE), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new RelativeSizeSpan(0.7f), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
 if (li < lines.length - 1) out.append("\n");
 }
@@ -567,6 +639,7 @@ int start = out.length();
 appendInline(out, s.substring(i + 2, end));
 out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new ForegroundColorSpan(ACCENT2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new BackgroundColorSpan(PANEL2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 i = end + 2;
 continue;
 }
@@ -741,6 +814,12 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 settingsRows.removeAllViews();
 for (int i = 0; i < SETTING_LABELS.length; i++) {
+if (i == 0 || i == 6) {
+TextView group = tv(i == 0 ? "AI Provider" : "阅读", 16, ACCENT);
+group.setTypeface(Typeface.DEFAULT_BOLD);
+group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
+settingsRows.addView(group);
+}
 LinearLayout row = new LinearLayout(this);
 row.setOrientation(LinearLayout.HORIZONTAL);
 row.setGravity(Gravity.CENTER_VERTICAL);
@@ -751,14 +830,22 @@ ViewGroup.LayoutParams.WRAP_CONTENT, 0);
 rlp.bottomMargin = dp(8);
 row.setLayoutParams(rlp);
 TextView label = tv(SETTING_LABELS[i], 19, i == settingsFocus ? TEXT : MUTED);
-row.addView(label, lp(dp(190), ViewGroup.LayoutParams.WRAP_CONTENT, 0));
-TextView value = tv(settingValue(i), 19, TEXT);
-row.addView(value, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+row.addView(label, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+TextView value = tv(settingValue(i), 17, i == settingsFocus ? ACCENT : TEXT);
+value.setSingleLine(true);
+value.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+value.setGravity(Gravity.CENTER);
+value.setPadding(dp(16), dp(7), dp(16), dp(7));
+value.setBackground(bg(i == settingsFocus ? BG : PANEL2, dp(999), i == settingsFocus ? ACCENT : 0));
+LinearLayout.LayoutParams vlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+vlp.leftMargin = dp(20);
+row.addView(value, vlp);
 settingsRows.addView(row);
 }
 settingsScroll.post(() -> {
-if (settingsFocus < settingsRows.getChildCount()) {
-View row = settingsRows.getChildAt(settingsFocus);
+int childIdx = settingsFocus + (settingsFocus >= 6 ? 2 : 1);
+if (childIdx < settingsRows.getChildCount()) {
+View row = settingsRows.getChildAt(childIdx);
 int y = row.getTop() - dp(120);
 settingsScroll.smoothScrollTo(0, Math.max(0, y));
 }
@@ -812,7 +899,7 @@ renderSettings();
 } else if (settingsFocus == 6) {
 aiPanelOn = !aiPanelOn;
 saveReadingPrefs();
-if (!aiPanelOn) { focusRight = false; if (aiFullscreen) { aiFullscreen = false; if (leftPane != null) leftPane.setVisibility(View.VISIBLE); if (dividerView != null) dividerView.setVisibility(View.VISIBLE); } }
+if (!aiPanelOn) { focusRight = false; if (aiFullscreen) { aiFullscreen = false; if (leftPane != null) leftPane.setVisibility(View.VISIBLE); if (dividerView != null) dividerView.setVisibility(View.VISIBLE); if (rightPane != null) rightPane.setPadding(dp(28), dp(10), 0, 0); } }
 if (rightPane != null) rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 renderFocus();
 if (!aiPanelOn) client.cancel();
@@ -864,22 +951,29 @@ return true;
 }
 
 // ---------- remote ----------
-void moveSent(int d) {
+void moveSent(int d) { moveSentSteps(d, 1); }
+void moveSentSteps(int d, int steps) {
+boolean moved = false;
+for (int n = 0; n < steps; n++) {
 Para p = art.paras.get(para);
 if (d > 0) {
 if (sent < p.sentences.size() - 1) sent++;
 else if (para < art.paras.size() - 1) { para++; sent = 0;}
-else { toast("这一篇读完了"); return;}
+else break;
 } else {
 if (sent > 0) sent--;
 else if (para > 0) { para--; sent = art.paras.get(para).sentences.size() - 1;}
-else { toast("已经是第一句了"); return;}
+else break;
 }
+moved = true;
+}
+if (!moved) { toast(d > 0 ? "这一篇读完了" : "已经是第一句了"); return; }
 renderPara(true);
 }
 
 @Override public boolean dispatchKeyEvent(KeyEvent e) {
 int code = e.getKeyCode();
+if (e.getAction() == KeyEvent.ACTION_DOWN) pokeFooter();
 if (settingsOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
 return handleSettingsKey(code);
 }
@@ -912,8 +1006,8 @@ case KeyEvent.KEYCODE_PAGE_UP:
 rightManuallyScrolled = true;
 rightScroll.smoothScrollBy(0, -rightScroll.getHeight() * 3 / 4);
 return true;
-case KeyEvent.KEYCODE_DPAD_DOWN: if (aiPanelOn && (aiFullscreen || focusRight)) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSent(1); return true;
-case KeyEvent.KEYCODE_DPAD_UP: if (aiPanelOn && (aiFullscreen || focusRight)) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSent(-1); return true;
+case KeyEvent.KEYCODE_DPAD_DOWN: if (aiPanelOn && (aiFullscreen || focusRight)) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, rightScroll.getHeight() / 2); } else moveSentSteps(1, e.getRepeatCount() < 8 ? 1 : e.getRepeatCount() < 18 ? 2 : 4); return true;
+case KeyEvent.KEYCODE_DPAD_UP: if (aiPanelOn && (aiFullscreen || focusRight)) { rightManuallyScrolled = true; rightScroll.smoothScrollBy(0, -rightScroll.getHeight() / 2); } else moveSentSteps(-1, e.getRepeatCount() < 8 ? 1 : e.getRepeatCount() < 18 ? 2 : 4); return true;
 case KeyEvent.KEYCODE_DPAD_RIGHT: if (e.getRepeatCount() == 0) lrDownAt = System.currentTimeMillis(); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT: if (e.getRepeatCount() == 0) lrDownAt = System.currentTimeMillis(); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
@@ -949,10 +1043,22 @@ return true;
 return super.dispatchKeyEvent(e);
 }
 
+void pokeFooter() {
+if (footerBar == null) return;
+ui.removeCallbacks(footerFade);
+footerBar.animate().cancel();
+footerBar.setAlpha(1f);
+if (inReader) ui.postDelayed(footerFade, 5000);
+}
+
 void renderFocus() {
 if (leftPane == null || rightPane == null || footerHints == null) return;
 leftPane.setBackground(null);
 rightPane.setBackground(null);
+float leftAlpha = focusRight && !aiFullscreen ? 0.82f : 1f;
+float rightAlpha = !focusRight && aiPanelOn && !aiFullscreen ? 0.88f : 1f;
+if (Math.abs(leftPane.getAlpha() - leftAlpha) > 0.01f) leftPane.animate().alpha(leftAlpha).setDuration(150).start();
+if (Math.abs(rightPane.getAlpha() - rightAlpha) > 0.01f) rightPane.animate().alpha(rightAlpha).setDuration(150).start();
 if (sectionTitle != null) {
 int flags = sectionTitle.getPaintFlags();
 sectionTitle.setPaintFlags(focusRight || aiFullscreen
@@ -961,12 +1067,13 @@ sectionTitle.setPaintFlags(focusRight || aiFullscreen
 }
 renderTabs();
 footerHints.setText(aiFullscreen
-? "↑↓ 滚动拆解 ←→ 拆解/翻译·扩展 OK 返回分屏 长按 OK 标记难句"
+? "↑↓ 滚动　←→ 切换 tab　OK 返回分屏"
 : focusRight
-? "焦点：拆解 ↑↓ 滚动 ←→ 切换焦点/tab OK 全屏 长按 OK 标记"
+? "↑↓ 滚动拆解　← 返回正文　→ 翻译·扩展"
 : aiPanelOn
-? "焦点：原文 ↑↓ 上一句/下一句 → 焦点到拆解 OK 全屏 AI 长按 OK 标记 菜单键 设置"
-: "↑↓ 上一句/下一句 OK 全屏 AI 长按 OK 标记 菜单键 设置 返回 书架");
+? "↑↓ 跳句　→ 拆解　OK 全屏 AI"
+: "↑↓ 跳句　菜单键 设置　返回 书架");
+pokeFooter();
 }
 
 void toggleAiFullscreen() {
@@ -975,6 +1082,12 @@ aiFullscreen = !aiFullscreen;
 leftPane.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
 dividerView.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
 rightText.setTextSize(Math.max(16, fontSize - 6) + (aiFullscreen ? 3 : 0));
+if (aiFullscreen) {
+int side = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels * 14 / 100);
+rightPane.setPadding(side, dp(10), side, 0);
+} else {
+rightPane.setPadding(dp(28), dp(10), 0, 0);
+}
 renderFocus();
 }
 
@@ -991,7 +1104,7 @@ tts.setSpeechRate(0.92f);
 tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "sentence");
 }
 
-/** Three bouncing dots with a soft trail, shown while the local AI generates. */
+/** Skeleton lines while the AI generates. */
 static class LoadingView extends View {
 private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 private long startedAt = 0;
@@ -1003,22 +1116,23 @@ void stop() { running = false; }
 super.onDraw(canvas);
 if (!running) return;
 float t = (System.currentTimeMillis() - startedAt) / 1000f;
-float cy = getHeight() / 2f;
-float r = getHeight() * 0.13f;
-float gap = r * 3.4f;
-float cx = getWidth() / 2f - gap;
-int[] colors = {ACCENT2, ACCENT, Color.parseColor("#7DD3FC")};
-for (int i = 0; i < 3; i++) {
-float phase = (float) Math.sin((t * 2.4f - i * 0.45f) * Math.PI);
-float dy = -Math.max(0f, phase) * getHeight() * 0.22f;
-float scale = 0.75f + 0.35f * Math.max(0f, phase);
-paint.setColor(colors[i]);
-paint.setAlpha(90);
-canvas.drawCircle(cx + i * gap, cy + getHeight() * 0.18f, r * scale * 0.9f, paint);
-paint.setAlpha(255);
-canvas.drawCircle(cx + i * gap, cy + dy, r * scale, paint);
+float density = getResources().getDisplayMetrics().density;
+paint.setColor(ACCENT);
+paint.setTextSize(15 * density);
+paint.setFakeBoldText(true);
+canvas.drawText("正在拆解…", 0, 18 * density, paint);
+float[] widths = {0.92f, 0.78f, 0.86f, 0.55f};
+float y = 34 * density;
+for (int i = 0; i < widths.length; i++) {
+float pulse = 0.45f + 0.35f * (float) Math.sin((t * 2.2f - i * 0.55f) * Math.PI);
+paint.setColor(PANEL2);
+paint.setAlpha(Math.round(120 + 110 * Math.max(0f, pulse)));
+float h = 11 * density;
+canvas.drawRoundRect(0, y, getWidth() * widths[i], y + h, h / 2, h / 2, paint);
+y += 19 * density;
 }
-postInvalidateDelayed(16);
+paint.setAlpha(255);
+postInvalidateDelayed(50);
 }
 }
 }

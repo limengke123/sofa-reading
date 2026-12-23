@@ -37,6 +37,12 @@ public class CacheDb extends SQLiteOpenHelper {
         db.insert("marks", null, v);
         return true;
     }
+    public synchronized int countMarks(String prefix) {
+        try (Cursor c = getReadableDatabase().query("marks", new String[]{"COUNT(*)"},
+                "k LIKE ?", new String[]{prefix + "%"}, null, null, null)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
     public synchronized boolean isMarked(String key) {
         try (Cursor c = getReadableDatabase().query("marks", new String[]{"k"},
                 "k=?", new String[]{key}, null, null, null)) {
