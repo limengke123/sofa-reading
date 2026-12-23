@@ -489,10 +489,8 @@ int pct = a.paras.isEmpty() ? 0 : savedPara * 100 / a.paras.size();
 LinearLayout card = new LinearLayout(this);
 card.setOrientation(LinearLayout.VERTICAL);
 card.setPadding(dp(10), dp(10), dp(10), dp(12));
-card.setBackground(bg(focused ? PANEL2 : BG, dp(18), focused ? ACCENT : 0));
-card.setScaleX(focused ? 1.03f : 1f);
-card.setScaleY(focused ? 1.03f : 1f);
-if (focused) card.setElevation(dp(12));
+card.setBackgroundColor(0x00000000);
+card.setClipChildren(false);
 LinearLayout.LayoutParams clp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
 clp.leftMargin = dp(9); clp.rightMargin = dp(9);
 card.setLayoutParams(clp);
@@ -562,7 +560,16 @@ Gravity.BOTTOM | Gravity.END);
 badgeLp.rightMargin = dp(8); badgeLp.bottomMargin = dp(8);
 coverFrame.addView(badge, badgeLp);
 }
-card.addView(coverFrame, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(228), 0));
+FrameLayout coverWrap = new FrameLayout(this);
+if (focused) {
+coverWrap.setScaleX(1.06f);
+coverWrap.setScaleY(1.06f);
+coverWrap.setElevation(dp(18));
+}
+card.setAlpha(focused ? 1f : 0.62f);
+coverWrap.addView(coverFrame, new FrameLayout.LayoutParams(
+ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+card.addView(coverWrap, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(228), 0));
 
 // progress line under cover
 FrameLayout track = new FrameLayout(this);
@@ -591,7 +598,7 @@ String meta = a.paras.isEmpty()
 ? "未下载" + (a.remoteSize > 0 ? " · " + String.format("%.1f MB", a.remoteSize / 1048576f) : "")
 : (savedPara > 0 ? "继续第 " + (savedPara + 1) + " 段" : "未开始")
 + (marks > 0 ? " · 标记 " + marks + " 句" : "");
-TextView metaView = tv(meta, 12, MUTED);
+TextView metaView = tv(meta, 12, focused ? ACCENT : MUTED);
 metaView.setSingleLine(true);
 metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
 metaView.setPadding(0, dp(2), 0, 0);
