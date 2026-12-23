@@ -100,6 +100,7 @@ lightTheme = prefs.getBoolean("read_light_theme", false);
 fontSize = prefs.getInt("read_font_size", 25);
 lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
 splitLeft = Math.max(46, Math.min(74, prefs.getInt("read_split_left", 58)));
+tab = prefs.getInt("read_ai_tab", 0) == 1 ? 1 : 0;
 applyTheme();
 }
 
@@ -1625,14 +1626,13 @@ toggleMark(); return true;
 && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
 if (aiFullscreen) {
 int nt = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
-if (tab != nt) { tab = nt; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
+if (tab != nt) { setAiTab(nt); }
 } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
 if (readerFullscreen) { /* stay in reading fullscreen */ }
-else if (!focusRight && aiPanelOn) { focusRight = true; tab = 0; rightManuallyScrolled = false; rightScroll.scrollTo(0, 0); renderFocus(); }
-else if (focusRight && tab == 0) { tab = 1; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
+else if (!focusRight && aiPanelOn) { focusRight = true; renderFocus(); }
+else if (focusRight) { setAiTab(1 - tab); }
 } else {
-if (focusRight && tab == 1) { tab = 0; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
-else if (focusRight) { focusRight = false; renderFocus(); }
+if (focusRight) { focusRight = false; renderFocus(); }
 else openToc();
 }
 return true;
@@ -1657,6 +1657,14 @@ void pokeFooter() {
 if (footerBar == null) return;
 footerBar.animate().cancel();
 footerBar.setAlpha(1f);
+}
+
+void setAiTab(int nt) {
+tab = nt;
+prefs.edit().putInt("read_ai_tab", tab).apply();
+rightManuallyScrolled = false;
+renderTabs();
+if (rightScroll != null) rightScroll.scrollTo(0, 0);
 }
 
 void renderFocus() {
