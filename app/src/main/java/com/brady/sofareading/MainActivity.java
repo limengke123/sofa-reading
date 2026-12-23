@@ -154,6 +154,7 @@ ScrollView tocScroll, shelfScroll;
 final Map<String, android.graphics.Bitmap> coverCache = new HashMap<>();
 boolean tocOpen = false;
 int tocFocus = 0;
+int shelfCols = 5;
 int tocWindowStart = -1;
 final List<LinearLayout> tocRowViews = new ArrayList<>();
 final List<TextView> tocRowNames = new ArrayList<>();
@@ -297,16 +298,11 @@ root.addView(content, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 // shelf
 shelfView = new LinearLayout(this);
 shelfView.setOrientation(LinearLayout.VERTICAL);
-shelfView.setPadding(0, dp(18), 0, 0);
+shelfView.setPadding(0, dp(10), 0, 0);
 shelfView.setClipChildren(false);
-TextView st = tv("继续精读", 40, TEXT); st.setTypeface(Typeface.DEFAULT_BOLD);
-shelfView.addView(st);
-TextView ss = tv("上下键选文章，OK 继续上次读到的地方", 17, MUTED);
-ss.setPadding(0, dp(6), 0, dp(24));
-shelfView.addView(ss);
 cardsBox = new LinearLayout(this);
 cardsBox.setOrientation(LinearLayout.VERTICAL);
-cardsBox.setPadding(dp(34), dp(10), dp(34), dp(24));
+cardsBox.setPadding(dp(22), dp(14), dp(22), dp(28));
 cardsBox.setClipToPadding(false);
 shelfScroll = new ScrollView(this);
 shelfScroll.setVerticalScrollBarEnabled(false);
@@ -462,21 +458,53 @@ inReader = false;
 shelfView.setVisibility(View.VISIBLE);
 readerView.setVisibility(View.GONE);
 cardsBox.removeAllViews();
-for (int i = 0; i < articles.size(); i++) {
-Article a = articles.get(i);
-int savedPara = prefs.getInt(a.id + ":para", 0);
-int pct = a.paras.isEmpty()? 0: savedPara * 100 / a.paras.size();
-LinearLayout card = new LinearLayout(this);
-card.setOrientation(LinearLayout.HORIZONTAL);
-card.setGravity(Gravity.CENTER_VERTICAL);
-card.setPadding(dp(24), dp(18), dp(24), dp(18));
-card.setBackground(bg(i == focusIdx? PANEL2: PANEL, dp(16), i == focusIdx? ACCENT: 0));
-card.setScaleX(i == focusIdx ? 1.008f : 1f);
-card.setScaleY(i == focusIdx ? 1.02f : 1f);
-LinearLayout.LayoutParams clp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+int widthDp = (int) (getResources().getDisplayMetrics().widthPixels
+/ getResources().getDisplayMetrics().density);
+shelfCols = Math.max(4, Math.min(6, (widthDp - 140) / 185));
+int[][] coverPalettes = {
+{0xFF1D3557, 0xFF457B9D}, {0xFF3A2E5C, 0xFF7B5EA7}, {0xFF134E4A, 0xFF2A9D8F},
+{0xFF5C2E2E, 0xFFBC6C25}, {0xFF22223B, 0xFF4A4E69}, {0xFF3D348B, 0xFF7678ED},
+{0xFF583101, 0xFFBC6C25}, {0xFF0B3954, 0xFF087E8B}};
+for (int rowStart = 0; rowStart < articles.size(); rowStart += shelfCols) {
+LinearLayout row = new LinearLayout(this);
+row.setOrientation(LinearLayout.HORIZONTAL);
+row.setClipChildren(false);
+LinearLayout.LayoutParams rowLp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
 ViewGroup.LayoutParams.WRAP_CONTENT, 0);
-clp.bottomMargin = dp(14);
+rowLp.bottomMargin = dp(18);
+row.setLayoutParams(rowLp);
+for (int col = 0; col < shelfCols; col++) {
+int i = rowStart + col;
+if (i >= articles.size()) {
+View spacer = new View(this);
+LinearLayout.LayoutParams slp = lp(0, 1, 1);
+slp.leftMargin = dp(9); slp.rightMargin = dp(9);
+row.addView(spacer, slp);
+continue;
+}
+Article a = articles.get(i);
+boolean focused = i == focusIdx;
+int savedPara = prefs.getInt(a.id + ":para", 0);
+int pct = a.paras.isEmpty() ? 0 : savedPara * 100 / a.paras.size();
+LinearLayout card = new LinearLayout(this);
+card.setOrientation(LinearLayout.VERTICAL);
+card.setPadding(dp(10), dp(10), dp(10), dp(12));
+card.setBackground(bg(focused ? PANEL2 : BG, dp(18), focused ? ACCENT : 0));
+card.setScaleX(focused ? 1.03f : 1f);
+card.setScaleY(focused ? 1.03f : 1f);
+if (focused) card.setElevation(dp(12));
+LinearLayout.LayoutParams clp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+clp.leftMargin = dp(9); clp.rightMargin = dp(9);
 card.setLayoutParams(clp);
+
+// cover
+FrameLayout coverFrame = new FrameLayout(this);
+GradientDrawable coverBg = new GradientDrawable(
+GradientDrawable.Orientation.TL_BR,
+coverPalettes[Math.abs(a.title.hashCode()) % coverPalettes.length]);
+coverBg.setCornerRadius(dp(12));
+coverFrame.setBackground(coverBg);
+boolean hasCoverImage = false;
 if (a.coverPath != null) {
 try {
 ImageView cover = new ImageView(this);
@@ -486,66 +514,107 @@ BitmapFactory.Options bounds = new BitmapFactory.Options();
 bounds.inJustDecodeBounds = true;
 BitmapFactory.decodeFile(a.coverPath, bounds);
 int sample = 1;
-while (bounds.outWidth / (sample * 2) >= dp(54) && bounds.outHeight / (sample * 2) >= dp(76)) sample *= 2;
+while (bounds.outWidth / (sample * 2) >= dp(160) && bounds.outHeight / (sample * 2) >= dp(230)) sample *= 2;
 BitmapFactory.Options opts = new BitmapFactory.Options();
 opts.inSampleSize = sample;
 thumb = BitmapFactory.decodeFile(a.coverPath, opts);
 if (thumb != null) coverCache.put(a.coverPath, thumb);
 }
+if (thumb != null) {
 cover.setImageBitmap(thumb);
 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-LinearLayout.LayoutParams covLp = lp(dp(54), dp(76), 0);
-covLp.rightMargin = dp(20);
-card.addView(cover, covLp);
+coverFrame.addView(cover, new FrameLayout.LayoutParams(
+ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+hasCoverImage = true;
+}
 } catch (Exception ignored) {}
 }
-LinearLayout texts = new LinearLayout(this);
-texts.setOrientation(LinearLayout.VERTICAL);
-TextView title = tv(a.title, 24, TEXT);
-title.setTypeface(Typeface.DEFAULT_BOLD);
-texts.addView(title);
-int marks = cache.countMarks(a.id + "|");
-String meta = a.paras.isEmpty()
-? "NAS 书库 · 未下载" + (a.remoteSize > 0 ? " · " + String.format("%.1f MB", a.remoteSize / 1048576f) : "")
-: (a.author == null || a.author.isEmpty() ? "" : a.author + " · ") + a.wordCount + " 词 · " + a.paras.size() + " 段"
-+ (marks > 0 ? " · 已标记 " + marks + " 句" : "");
-texts.addView(tv(meta, 15, MUTED));
+if (!hasCoverImage) {
+LinearLayout coverTexts = new LinearLayout(this);
+coverTexts.setOrientation(LinearLayout.VERTICAL);
+coverTexts.setPadding(dp(16), dp(16), dp(16), dp(14));
+TextView coverTitle = tv(a.title, 19, 0xFFFFFFFF);
+coverTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+coverTitle.setLineSpacing(0, 1.25f);
+coverTexts.addView(coverTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+View rule = new View(this);
+rule.setBackgroundColor(ACCENT);
+LinearLayout.LayoutParams ruleLp = lp(dp(34), dp(3), 0);
+ruleLp.bottomMargin = dp(10);
+coverTexts.addView(rule, ruleLp);
+String coverFoot = a.paras.isEmpty() ? "NAS 书库"
+: (a.author == null || a.author.isEmpty() ? "精读文章" : a.author);
+TextView foot = tv(coverFoot, 12, 0xCCFFFFFF);
+foot.setSingleLine(true);
+foot.setEllipsize(android.text.TextUtils.TruncateAt.END);
+coverTexts.addView(foot);
+coverFrame.addView(coverTexts, new FrameLayout.LayoutParams(
+ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+}
+if (!a.paras.isEmpty() && pct > 0) {
+TextView badge = tv(pct + "%", 12, 0xFFFFFFFF);
+badge.setTypeface(Typeface.DEFAULT_BOLD);
+badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+badge.setBackground(bg(0xB3000000, dp(999), 0));
+FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
+ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+Gravity.BOTTOM | Gravity.END);
+badgeLp.rightMargin = dp(8); badgeLp.bottomMargin = dp(8);
+coverFrame.addView(badge, badgeLp);
+}
+card.addView(coverFrame, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(228), 0));
+
+// progress line under cover
 FrameLayout track = new FrameLayout(this);
-track.setBackground(bg(LINE, dp(3), 0));
+track.setBackground(bg(LINE, dp(2), 0));
 View fill = new View(this);
-fill.setBackground(bg(ACCENT, dp(3), 0));
+fill.setBackground(bg(ACCENT, dp(2), 0));
 track.addView(fill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
-LinearLayout.LayoutParams trackLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(5), 0);
-trackLp.topMargin = dp(14);
-trackLp.rightMargin = dp(36);
-texts.addView(track, trackLp);
+LinearLayout.LayoutParams trackLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(4), 0);
+trackLp.topMargin = dp(10);
+card.addView(track, trackLp);
 final int pctFinal = pct;
 track.post(() -> {
 FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) fill.getLayoutParams();
 flp.width = track.getWidth() * pctFinal / 100;
 fill.setLayoutParams(flp);
 });
-card.addView(texts, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-TextView cont = tv(a.paras.isEmpty() ? "OK 下载\n并打开"
-: (savedPara > 0? "继续第 " + (savedPara + 1) + " 段": "开始阅读") + "\n" + pct + "%", 16, ACCENT);
-cont.setGravity(Gravity.END);
-card.addView(cont);
-cardsBox.addView(card);
+
+TextView title = tv(a.title, 16, focused ? TEXT : MUTED);
+title.setTypeface(Typeface.DEFAULT_BOLD);
+title.setMaxLines(2);
+title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+title.setPadding(0, dp(8), 0, 0);
+card.addView(title);
+int marks = cache.countMarks(a.id + "|");
+String meta = a.paras.isEmpty()
+? "未下载" + (a.remoteSize > 0 ? " · " + String.format("%.1f MB", a.remoteSize / 1048576f) : "")
+: (savedPara > 0 ? "继续第 " + (savedPara + 1) + " 段" : "未开始")
++ (marks > 0 ? " · 标记 " + marks + " 句" : "");
+TextView metaView = tv(meta, 12, MUTED);
+metaView.setSingleLine(true);
+metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+metaView.setPadding(0, dp(2), 0, 0);
+card.addView(metaView);
+row.addView(card);
+}
+cardsBox.addView(row);
 }
 if (shelfScroll != null) shelfScroll.post(() -> {
-if (focusIdx < cardsBox.getChildCount()) {
-View card = cardsBox.getChildAt(focusIdx);
-int top = card.getTop();
-int bottom = card.getBottom();
+int rowIdx = shelfCols == 0 ? 0 : focusIdx / shelfCols;
+if (rowIdx < cardsBox.getChildCount()) {
+View rowView = cardsBox.getChildAt(rowIdx);
+int top = rowView.getTop();
+int bottom = rowView.getBottom();
 int viewTop = shelfScroll.getScrollY();
 int viewBottom = viewTop + shelfScroll.getHeight();
-if (top < viewTop) shelfScroll.smoothScrollTo(0, Math.max(0, top - dp(12)));
-else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll.getHeight() + dp(12));
+if (top < viewTop) shelfScroll.smoothScrollTo(0, Math.max(0, top - dp(14)));
+else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll.getHeight() + dp(14));
 }
 });
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
-footerHints.setText("↑↓ 选择　OK 打开　菜单键 设置" + (nasStatus.isEmpty() ? "" : "　·　" + nasStatus));
 footerPos.setText("");
+footerHints.setText("方向键 选择　OK 打开　菜单键 设置" + (nasStatus.isEmpty() ? "" : "　·　" + nasStatus));
 pokeFooter();
 }
 
@@ -1445,9 +1514,15 @@ return true;
 if (e.getAction() == KeyEvent.ACTION_DOWN) {
 if (!inReader) {
 if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
-focusIdx = Math.min(articles.size() - 1, focusIdx + 1); renderShelf(); return true;
+focusIdx = Math.min(articles.size() - 1, focusIdx + shelfCols); renderShelf(); return true;
 }
 if (code == KeyEvent.KEYCODE_DPAD_UP) {
+focusIdx = Math.max(0, focusIdx - shelfCols); renderShelf(); return true;
+}
+if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+focusIdx = Math.min(articles.size() - 1, focusIdx + 1); renderShelf(); return true;
+}
+if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
 focusIdx = Math.max(0, focusIdx - 1); renderShelf(); return true;
 }
 if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
