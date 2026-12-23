@@ -174,7 +174,14 @@ TextView[] tabViews = new TextView[2];
 static final String[] TABS = {"拆解", "翻译·扩展"};
 
 boolean inReader = false;
-final Runnable footerFade = () -> { if (footerBar != null && inReader) footerBar.animate().alpha(0.35f).setDuration(600).start(); };
+final Runnable clockTick = new Runnable() {
+public void run() { updateClock(); ui.postDelayed(this, 15000); }
+};
+void updateClock() {
+if (footerHints == null) return;
+java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("M月d日 EEEE HH:mm", java.util.Locale.CHINA);
+footerHints.setText(fmt.format(new java.util.Date()));
+}
 int focusIdx = 0, para = 0, sent = 0, tab = 0;
 Article art;
 String currentExplanation = "";
@@ -391,6 +398,9 @@ LinearLayout footer = new LinearLayout(this);
 footerBar = footer;
 footer.setPadding(0, dp(12), 0, 0);
 footerHints = tv("", 17, MUTED);
+updateClock();
+ui.removeCallbacks(clockTick);
+ui.postDelayed(clockTick, 15000);
 footer.addView(footerHints, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 footerPos = tv("", 16, TEXT);
 footer.addView(footerPos);
@@ -620,9 +630,8 @@ else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll
 }
 });
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
-footerPos.setText("");
-footerHints.setText("方向键 选择　OK 打开　菜单键 设置" + (nasStatus.isEmpty() ? "" : "　·　" + nasStatus));
-pokeFooter();
+footerPos.setText(nasStatus);
+updateClock();
 }
 
 void openArticle() {
@@ -1612,10 +1621,8 @@ return super.dispatchKeyEvent(e);
 
 void pokeFooter() {
 if (footerBar == null) return;
-ui.removeCallbacks(footerFade);
 footerBar.animate().cancel();
 footerBar.setAlpha(1f);
-if (inReader) ui.postDelayed(footerFade, 5000);
 }
 
 void renderFocus() {
@@ -1633,15 +1640,7 @@ sectionTitle.setPaintFlags(focusRight || aiFullscreen
 : flags | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
 }
 renderTabs();
-footerHints.setText(aiFullscreen
-? "↑↓ 滚动　←→ 切换 tab　OK 返回分屏　长按OK 重新生成"
-: readerFullscreen
-? "↑↓ 跳句　← 目录　OK 返回分屏　长按OK 标记难句"
-: focusRight
-? "↑↓ 滚动拆解　← 返回正文　→ 翻译·扩展　长按OK 重新生成"
-: aiPanelOn
-? "↑↓ 跳句　← 目录　→ 拆解　OK 正文全屏"
-: "↑↓ 跳句　OK 正文全屏　菜单键 设置　返回 书架");
+updateClock();
 pokeFooter();
 }
 

@@ -7,8 +7,8 @@ android {
         applicationId "com.brady.sofareading"
         minSdk 26
         targetSdk 34
-        versionCode 31
-        versionName "0.7.0"
+        versionCode 32
+        versionName "0.7.1"
         ndk { abiFilters "armeabi-v7a" }
     }
     buildTypes {
