@@ -148,6 +148,9 @@ ScrollView tocScroll, shelfScroll;
 final Map<String, android.graphics.Bitmap> coverCache = new HashMap<>();
 boolean tocOpen = false;
 int tocFocus = 0;
+int tocWindowStart = -1;
+final List<LinearLayout> tocRowViews = new ArrayList<>();
+final List<TextView> tocRowNames = new ArrayList<>();
 final List<String> tocNames = new ArrayList<>();
 final List<Integer> tocParas = new ArrayList<>();
 boolean settingsOpen = false;
@@ -411,7 +414,7 @@ tocView.setVisibility(View.GONE);
 TextView tocTitle = tv("目录", 28, TEXT);
 tocTitle.setTypeface(Typeface.DEFAULT_BOLD);
 tocView.addView(tocTitle);
-TextView tocHint = tv("↑↓ 选章　OK 跳转　← 关闭", 15, MUTED);
+TextView tocHint = tv("↑↓ 选章（长按加速）　OK 跳转　← 关闭", 15, MUTED);
 tocHint.setPadding(0, dp(6), 0, dp(18));
 tocView.addView(tocHint);
 tocRows = new LinearLayout(this);
@@ -1271,6 +1274,7 @@ buildChapters();
 tocFocus = 0;
 for (int i = 0; i < tocParas.size(); i++) if (tocParas.get(i) <= para) tocFocus = i;
 tocOpen = true;
+tocWindowStart = -1;
 tocView.setVisibility(View.VISIBLE);
 renderToc();
 }
@@ -1279,41 +1283,66 @@ tocOpen = false;
 tocView.setVisibility(View.GONE);
 }
 void renderToc() {
-tocRows.removeAllViews();
 int current = 0;
 for (int i = 0; i < tocParas.size(); i++) if (tocParas.get(i) <= para) current = i;
-for (int i = 0; i < tocNames.size(); i++) {
+final int WINDOW = 40;
+boolean rebuild = tocWindowStart < 0
+|| tocFocus < tocWindowStart || tocFocus >= tocWindowStart + WINDOW
+|| tocRowViews.size() != Math.min(WINDOW, tocNames.size() - tocWindowStart);
+if (rebuild) {
+tocWindowStart = Math.max(0, Math.min(tocFocus - WINDOW / 3,
+Math.max(0, tocNames.size() - WINDOW)));
+tocRows.removeAllViews();
+tocRowViews.clear();
+tocRowNames.clear();
+int end = Math.min(tocNames.size(), tocWindowStart + WINDOW);
+for (int i = tocWindowStart; i < end; i++) {
 LinearLayout row = new LinearLayout(this);
 row.setGravity(Gravity.CENTER_VERTICAL);
 row.setPadding(dp(18), dp(12), dp(18), dp(12));
-row.setBackground(bg(i == tocFocus ? PANEL2 : PANEL, dp(12), i == tocFocus ? ACCENT : 0));
 LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
 ViewGroup.LayoutParams.WRAP_CONTENT, 0);
 rlp.bottomMargin = dp(6);
 row.setLayoutParams(rlp);
-TextView name = tv((i == current ? "● " : "") + tocNames.get(i), 19,
-i == current ? ACCENT : i == tocFocus ? TEXT : MUTED);
+TextView name = tv(tocNames.get(i), 19, MUTED);
 name.setSingleLine(true);
 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
 row.addView(name, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 int pct = art.paras.isEmpty() ? 0 : tocParas.get(i) * 100 / art.paras.size();
 row.addView(tv(pct + "%", 15, MUTED));
 tocRows.addView(row);
+tocRowViews.add(row);
+tocRowNames.add(name);
 }
+}
+// style update in place; no view creation on ordinary up/down
+for (int j = 0; j < tocRowViews.size(); j++) {
+int i = tocWindowStart + j;
+tocRowViews.get(j).setBackground(bg(i == tocFocus ? PANEL2 : PANEL, dp(12),
+i == tocFocus ? ACCENT : 0));
+tocRowNames.get(j).setText((i == current ? "\u25cf " : "") + tocNames.get(i));
+tocRowNames.get(j).setTextColor(i == current ? ACCENT : i == tocFocus ? TEXT : MUTED);
+}
+int focusRow = tocFocus - tocWindowStart;
 tocScroll.post(() -> {
-if (tocFocus < tocRows.getChildCount()) {
-View row = tocRows.getChildAt(tocFocus);
-int y = row.getTop() - tocScroll.getHeight() / 3;
-tocScroll.smoothScrollTo(0, Math.max(0, y));
+if (focusRow >= 0 && focusRow < tocRows.getChildCount()) {
+View row = tocRows.getChildAt(focusRow);
+int top = row.getTop();
+int bottom = row.getBottom();
+int viewTop = tocScroll.getScrollY();
+int viewBottom = viewTop + tocScroll.getHeight();
+if (top < viewTop) tocScroll.scrollTo(0, Math.max(0, top - dp(8)));
+else if (bottom > viewBottom) tocScroll.scrollTo(0, bottom - tocScroll.getHeight() + dp(8));
 }
 });
 }
-boolean handleTocKey(int code) {
+boolean handleTocKey(int code, int repeat) {
+int step = repeat >= 24 ? 20 : repeat >= 12 ? 5 : 1;
 switch (code) {
 case KeyEvent.KEYCODE_DPAD_DOWN:
-tocFocus = Math.min(tocNames.size() - 1, tocFocus + 1); renderToc(); return true;
+tocFocus = Math.min(tocNames.size() - 1, tocFocus + step); renderToc(); return true;
 case KeyEvent.KEYCODE_DPAD_UP:
-tocFocus = Math.max(0, tocFocus - 1); renderToc(); return true;
+tocFocus = Math.max(0, tocFocus - step); renderToc(); return true;
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
 para = tocParas.get(tocFocus);
@@ -1359,7 +1388,7 @@ if (settingsOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
 return handleSettingsKey(code);
 }
 if (tocOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
-return handleTocKey(code);
+return handleTocKey(code, e.getRepeatCount());
 }
 if (tocOpen && e.getAction() == KeyEvent.ACTION_UP) {
 return true;
