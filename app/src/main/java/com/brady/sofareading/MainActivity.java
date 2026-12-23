@@ -22,6 +22,8 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.ImageView;
+import android.graphics.BitmapFactory;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -125,6 +127,7 @@ renderSettings();
 static class Para { String section; String text; List<String> sentences = new ArrayList<>();}
 static class Article {
 String id, title, author; int wordCount; List<Para> paras = new ArrayList<>();
+String remoteUrl; String localPath; String coverPath; long remoteSize;
 }
 
 final List<Article> articles = new ArrayList<>();
@@ -138,6 +141,8 @@ SharedPreferences prefs;
 
 LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows;
 boolean settingsOpen = false;
+String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass = "";
+String nasStatus = "";
 boolean rightManuallyScrolled = false;
 int settingsFocus = 0;
 TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta;
@@ -165,8 +170,14 @@ prefs = getSharedPreferences("sofa", MODE_PRIVATE);
 Config.load(prefs);
 loadReadingPrefs();
 loadData();
+nasHost = prefs.getString("nas_host", nasHost);
+nasPath = prefs.getString("nas_path", nasPath);
+nasUser = prefs.getString("nas_user", "");
+nasPass = prefs.getString("nas_pass", "");
 setContentView(buildUi());
 renderShelf();
+loadLocalBooks();
+if (!nasUser.isEmpty()) scanNas(false);
 tts = new TextToSpeech(this, status -> {
 if (status == TextToSpeech.SUCCESS) tts.setLanguage(Locale.US);
 });
@@ -411,14 +422,27 @@ LinearLayout.LayoutParams clp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
 ViewGroup.LayoutParams.WRAP_CONTENT, 0);
 clp.bottomMargin = dp(14);
 card.setLayoutParams(clp);
+if (a.coverPath != null) {
+try {
+ImageView cover = new ImageView(this);
+cover.setImageBitmap(BitmapFactory.decodeFile(a.coverPath));
+cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+LinearLayout.LayoutParams covLp = lp(dp(54), dp(76), 0);
+covLp.rightMargin = dp(20);
+card.addView(cover, covLp);
+} catch (Exception ignored) {}
+}
 LinearLayout texts = new LinearLayout(this);
 texts.setOrientation(LinearLayout.VERTICAL);
 TextView title = tv(a.title, 24, TEXT);
 title.setTypeface(Typeface.DEFAULT_BOLD);
 texts.addView(title);
 int marks = cache.countMarks(a.id + "|");
-texts.addView(tv(a.author + " · " + a.wordCount + " 词 · " + a.paras.size() + " 段"
-+ (marks > 0 ? " · 已标记 " + marks + " 句" : ""), 15, MUTED));
+String meta = a.paras.isEmpty()
+? "NAS 书库 · 未下载" + (a.remoteSize > 0 ? " · " + String.format("%.1f MB", a.remoteSize / 1048576f) : "")
+: (a.author == null || a.author.isEmpty() ? "" : a.author + " · ") + a.wordCount + " 词 · " + a.paras.size() + " 段"
++ (marks > 0 ? " · 已标记 " + marks + " 句" : "");
+texts.addView(tv(meta, 15, MUTED));
 FrameLayout track = new FrameLayout(this);
 track.setBackground(bg(LINE, dp(3), 0));
 View fill = new View(this);
@@ -435,20 +459,26 @@ flp.width = track.getWidth() * pctFinal / 100;
 fill.setLayoutParams(flp);
 });
 card.addView(texts, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-TextView cont = tv((savedPara > 0? "继续第 " + (savedPara + 1) + " 段": "开始阅读")
-+ "\n" + pct + "%", 16, ACCENT);
+TextView cont = tv(a.paras.isEmpty() ? "OK 下载\n并打开"
+: (savedPara > 0? "继续第 " + (savedPara + 1) + " 段": "开始阅读") + "\n" + pct + "%", 16, ACCENT);
 cont.setGravity(Gravity.END);
 card.addView(cont);
 cardsBox.addView(card);
 }
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
-footerHints.setText("↑↓ 选择　OK 继续阅读　菜单键 设置");
+footerHints.setText("↑↓ 选择　OK 打开　菜单键 设置" + (nasStatus.isEmpty() ? "" : "　·　" + nasStatus));
 footerPos.setText("");
 pokeFooter();
 }
 
 void openArticle() {
-art = articles.get(focusIdx);
+Article target = articles.get(focusIdx);
+if (target.paras.isEmpty() && target.remoteUrl != null) {
+downloadAndOpen(target);
+return;
+}
+if (target.paras.isEmpty()) { toast("这本书还没下载"); return; }
+art = target;
 para = Math.min(prefs.getInt(art.id + ":para", 0), art.paras.size() - 1);
 sent = Math.min(prefs.getInt(art.id + ":sent", 0), art.paras.get(para).sentences.size() - 1);
 inReader = true;
@@ -774,8 +804,171 @@ public void onError(String message) {}
 }
 
 
+
+// ---------- NAS (WebDAV) + EPUB ----------
+String nasBase() {
+String host = nasHost.trim();
+if (!host.startsWith("http://") && !host.startsWith("https://")) host = "http://" + host;
+while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
+String path = nasPath.trim();
+if (!path.startsWith("/")) path = "/" + path;
+while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+return host + path;
+}
+String nasAuth() {
+return "Basic " + android.util.Base64.encodeToString(
+(nasUser + ":" + nasPass).getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+}
+void saveNasPrefs() {
+prefs.edit().putString("nas_host", nasHost).putString("nas_path", nasPath)
+.putString("nas_user", nasUser).putString("nas_pass", nasPass).apply();
+}
+String bookId(String fileName) {
+return "epub-" + Integer.toHexString(fileName.toLowerCase().hashCode());
+}
+java.io.File booksDir() {
+java.io.File d = new java.io.File(getFilesDir(), "books");
+d.mkdirs();
+return d;
+}
+void loadLocalBooks() {
+io.execute(() -> {
+java.io.File[] files = booksDir().listFiles((d, n) -> n.toLowerCase().endsWith(".epub"));
+if (files == null) return;
+List<Article> loaded = new ArrayList<>();
+for (java.io.File f : files) {
+try { loaded.add(articleFromEpub(f, f.getName())); } catch (Exception ignored) {}
+}
+ui.post(() -> {
+for (Article a : loaded) mergeArticle(a);
+if (!inReader) renderShelf();
+});
+});
+}
+void mergeArticle(Article incoming) {
+for (int i = 0; i < articles.size(); i++) {
+if (articles.get(i).id.equals(incoming.id)) {
+if (articles.get(i).paras.isEmpty() || !incoming.paras.isEmpty()) articles.set(i, incoming);
+return;
+}
+}
+articles.add(incoming);
+}
+Article articleFromEpub(java.io.File f, String fileName) throws Exception {
+Epub.Book b = Epub.parse(f);
+Article a = new Article();
+a.id = bookId(fileName);
+a.title = b.title;
+a.author = b.author;
+a.wordCount = b.wordCount;
+a.localPath = f.getAbsolutePath();
+for (Epub.ParaData pd : b.paras) {
+Para para = new Para();
+para.section = pd.section;
+para.text = pd.text;
+para.sentences = pd.sentences;
+a.paras.add(para);
+}
+if (b.cover != null && b.cover.length > 0) {
+java.io.File cover = new java.io.File(getFilesDir(), "covers/" + a.id + "." + b.coverExt);
+cover.getParentFile().mkdirs();
+try (java.io.FileOutputStream out = new java.io.FileOutputStream(cover)) { out.write(b.cover); }
+a.coverPath = cover.getAbsolutePath();
+}
+return a;
+}
+void scanNas(boolean announce) {
+if (nasUser.isEmpty()) { if (announce) toast("先在设置里填 NAS 账号"); return; }
+saveNasPrefs();
+if (announce) toast("正在扫描 NAS 书库…");
+io.execute(() -> {
+try {
+java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(nasBase() + "/").openConnection();
+c.setRequestMethod("PROPFIND");
+c.setRequestProperty("Depth", "1");
+c.setRequestProperty("Authorization", nasAuth());
+c.setConnectTimeout(6000);
+c.setReadTimeout(10000);
+int code = c.getResponseCode();
+if (code == 401 || code == 403) throw new Exception("NAS 账号或密码不对（" + code + "）");
+if (code >= 400) throw new Exception("NAS 返回 " + code + "，检查地址/路径/WebDAV 是否开启");
+String xml = new String(readAll(c.getInputStream()), StandardCharsets.UTF_8);
+List<Article> found = new ArrayList<>();
+java.util.regex.Matcher responses = java.util.regex.Pattern.compile("(?is)<[^>]*response[^>]*>(.*?)</[^>]*response>").matcher(xml);
+while (responses.find()) {
+String block = responses.group(1);
+java.util.regex.Matcher hrefM = java.util.regex.Pattern.compile("(?is)<[^>]*href[^>]*>(.*?)</[^>]*href>").matcher(block);
+if (!hrefM.find()) continue;
+String href = Epub.stripTags(hrefM.group(1));
+String decoded = java.net.URLDecoder.decode(href, "UTF-8");
+String name = decoded.substring(decoded.lastIndexOf('/') + 1);
+if (!name.toLowerCase().endsWith(".epub")) continue;
+Article a = new Article();
+a.id = bookId(name);
+a.title = name.replaceAll("(?i)\\.epub$", "");
+a.author = "";
+a.remoteUrl = href.startsWith("http") ? href
+: nasBase().substring(0, nasBase().indexOf('/', nasBase().indexOf("://") + 3)) + (href.startsWith("/") ? href : "/" + href);
+java.util.regex.Matcher lenM = java.util.regex.Pattern.compile("(?is)<[^>]*getcontentlength[^>]*>(\\d+)<").matcher(block);
+if (lenM.find()) a.remoteSize = Long.parseLong(lenM.group(1));
+found.add(a);
+}
+ui.post(() -> {
+for (Article a : found) mergeArticle(a);
+nasStatus = "NAS 书库 " + found.size() + " 本";
+if (!inReader) renderShelf();
+if (announce) toast(found.isEmpty() ? "NAS 文件夹里没找到 EPUB" : "扫描完成：" + found.size() + " 本 EPUB");
+});
+} catch (Exception e) {
+ui.post(() -> {
+nasStatus = "NAS 未连接";
+if (!inReader) renderShelf();
+if (announce) toast("扫描失败：" + e.getMessage());
+});
+}
+});
+}
+byte[] readAll(InputStream in) throws Exception {
+java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+byte[] buf = new byte[8192];
+int n;
+while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+in.close();
+return out.toByteArray();
+}
+void downloadAndOpen(Article target) {
+toast("正在下载《" + target.title + "》…");
+io.execute(() -> {
+try {
+String fileName = java.net.URLDecoder.decode(
+target.remoteUrl.substring(target.remoteUrl.lastIndexOf('/') + 1), "UTF-8");
+java.io.File dest = new java.io.File(booksDir(), fileName);
+java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(target.remoteUrl).openConnection();
+c.setRequestProperty("Authorization", nasAuth());
+c.setConnectTimeout(8000);
+c.setReadTimeout(30000);
+if (c.getResponseCode() >= 400) throw new Exception("下载失败，NAS 返回 " + c.getResponseCode());
+try (InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(dest)) {
+byte[] buf = new byte[16384];
+int n;
+while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+}
+Article parsed = articleFromEpub(dest, fileName);
+parsed.remoteUrl = target.remoteUrl;
+ui.post(() -> {
+mergeArticle(parsed);
+focusIdx = articles.indexOf(parsed);
+toast("下载完成，共 " + parsed.paras.size() + " 段");
+openArticle();
+});
+} catch (Exception e) {
+ui.post(() -> toast("打开失败：" + e.getMessage()));
+}
+});
+}
+
 // ---------- settings ----------
-static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "保存并关闭"};
+static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
 
 String settingValue(int row) {
 switch (row) {
@@ -790,6 +983,11 @@ case 6: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
 case 7: return "‹ " + fontSize + " ›";
 case 8: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
 case 9: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
+case 10: return nasHost;
+case 11: return nasPath;
+case 12: return nasUser.isEmpty() ? "（未填）" : nasUser;
+case 13: return nasPass.isEmpty() ? "（未填）" : "••••••••";
+case 14: return "OK 扫描";
 default: return "OK 保存";
 }
 }
@@ -806,6 +1004,7 @@ settingsOpen = false;
 settingsView.setVisibility(View.GONE);
 if (save) {
 Config.save(prefs);
+saveNasPrefs();
 toast("AI 设置已保存：" + Config.providerName + " / " + Config.model);
 if (inReader) scheduleExplain();
 }
@@ -814,8 +1013,8 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 settingsRows.removeAllViews();
 for (int i = 0; i < SETTING_LABELS.length; i++) {
-if (i == 0 || i == 6) {
-TextView group = tv(i == 0 ? "AI Provider" : "阅读", 16, ACCENT);
+if (i == 0 || i == 6 || i == 10) {
+TextView group = tv(i == 0 ? "AI Provider" : i == 6 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
 group.setTypeface(Typeface.DEFAULT_BOLD);
 group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
 settingsRows.addView(group);
@@ -843,7 +1042,7 @@ row.addView(value, vlp);
 settingsRows.addView(row);
 }
 settingsScroll.post(() -> {
-int childIdx = settingsFocus + (settingsFocus >= 6 ? 2 : 1);
+int childIdx = settingsFocus + (settingsFocus >= 10 ? 3 : settingsFocus >= 6 ? 2 : 1);
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
 int y = row.getTop() - dp(120);
@@ -858,7 +1057,14 @@ input.setSingleLine(true);
 input.setTextSize(20);
 if (row == 2) input.setText(Config.baseUrl);
 else if (row == 3) input.setText(Config.model);
-else if (row == 4) {
+else if (row == 10) input.setText(nasHost);
+else if (row == 11) input.setText(nasPath);
+else if (row == 12) input.setText(nasUser);
+else if (row == 13) {
+input.setText(nasPass);
+input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+| android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+} else if (row == 4) {
 input.setText(Config.apiKey);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -872,6 +1078,11 @@ String v = input.getText().toString().trim();
 if (row == 2) Config.baseUrl = v;
 else if (row == 3) Config.model = v;
 else if (row == 4) Config.apiKey = v;
+else if (row == 10) nasHost = v;
+else if (row == 11) nasPath = v;
+else if (row == 12) nasUser = v;
+else if (row == 13) nasPass = v;
+saveNasPrefs();
 renderSettings();
 })
 .setNegativeButton("取消", null)
@@ -928,7 +1139,7 @@ case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
 if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 9)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-} else if (settingsFocus >= 2 && settingsFocus <= 4) {
+} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 10 && settingsFocus <= 13)) {
 editSettingField(settingsFocus);
 } else if (settingsFocus == 5) {
 toast("正在测试连接…");
@@ -936,7 +1147,10 @@ io.execute(() -> {
 String result = OllamaClient.testConnection();
 ui.post(() -> toast(result));
 });
-} else if (settingsFocus == 10) {
+} else if (settingsFocus == 14) {
+saveNasPrefs();
+scanNas(true);
+} else if (settingsFocus == 15) {
 closeSettings(true);
 }
 return true;

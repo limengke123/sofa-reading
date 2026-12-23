@@ -1,0 +1,235 @@
+package com.brady.sofareading;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/** Minimal reflowable-EPUB parser: metadata, spine XHTML -> paragraphs -> sentences. Pure Java. */
+public class Epub {
+    public static class ParaData {
+        public String section = "";
+        public String text = "";
+        public List<String> sentences = new ArrayList<>();
+    }
+    public static class Book {
+        public String title = "";
+        public String author = "";
+        public byte[] cover;
+        public String coverExt = "jpg";
+        public List<ParaData> paras = new ArrayList<>();
+        public int wordCount = 0;
+    }
+
+    public static Book parse(File file) throws Exception {
+        Book book = new Book();
+        try (ZipFile zip = new ZipFile(file)) {
+            Map<String, ZipEntry> entries = new HashMap<>();
+            Enumeration<? extends ZipEntry> en = zip.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                entries.put(normalize(e.getName()), e);
+            }
+            String container = readText(zip, entries.get("META-INF/container.xml"));
+            String opfPath = attr(container, "rootfile", "full-path");
+            if (opfPath == null) throw new Exception("不是有效的 EPUB（缺 container.xml）");
+            String opf = readText(zip, entries.get(normalize(opfPath)));
+            if (opf == null) throw new Exception("不是有效的 EPUB（缺 OPF）");
+            String base = dirOf(normalize(opfPath));
+
+            book.title = stripTags(firstGroup(opf, "<dc:title[^>]*>(.*?)</dc:title>"));
+            book.author = stripTags(firstGroup(opf, "<dc:creator[^>]*>(.*?)</dc:creator>"));
+            if (book.title.isEmpty()) book.title = file.getName().replaceAll("(?i)\\.epub$", "");
+
+            Map<String, String[]> manifest = new HashMap<>(); // id -> [href, media-type, properties]
+            Matcher items = Pattern.compile("<item\\s+[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+            while (items.find()) {
+                String tag = items.group();
+                String id = attr(tag, null, "id");
+                if (id != null) manifest.put(id, new String[]{attr(tag, null, "href"), attr(tag, null, "media-type"), attr(tag, null, "properties")});
+            }
+            // cover
+            String coverId = null;
+            Matcher metas = Pattern.compile("<meta\\s+[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+            while (metas.find()) {
+                if ("cover".equals(attr(metas.group(), null, "name"))) coverId = attr(metas.group(), null, "content");
+            }
+            for (Map.Entry<String, String[]> e : manifest.entrySet()) {
+                boolean isCover = e.getKey().equals(coverId)
+                        || (e.getValue()[2] != null && e.getValue()[2].contains("cover-image"));
+                if (isCover && e.getValue()[0] != null) {
+                    ZipEntry ce = entries.get(resolve(base, e.getValue()[0]));
+                    if (ce != null) {
+                        book.cover = readBytes(zip, ce);
+                        String n = ce.getName().toLowerCase();
+                        book.coverExt = n.endsWith(".png") ? "png" : "jpg";
+                    }
+                    break;
+                }
+            }
+            // spine in reading order
+            List<String> spine = new ArrayList<>();
+            Matcher refs = Pattern.compile("<itemref\\s+[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+            while (refs.find()) {
+                String idref = attr(refs.group(), null, "idref");
+                String[] item = idref == null ? null : manifest.get(idref);
+                if (item != null && item[0] != null) spine.add(resolve(base, item[0]));
+            }
+            String section = "";
+            for (String path : spine) {
+                String html = readText(zip, entries.get(path));
+                if (html == null) continue;
+                section = extractBlocks(html, section, book);
+            }
+        }
+        if (book.paras.isEmpty()) throw new Exception("EPUB 里没解析到正文（可能是固定版式或加密书）");
+        return book;
+    }
+
+    static String extractBlocks(String html, String section, Book book) {
+        html = html.replaceAll("(?is)<script.*?</script>", " ")
+                   .replaceAll("(?is)<style.*?</style>", " ")
+                   .replaceAll("(?is)<head.*?</head>", " ");
+        Pattern block = Pattern.compile("(?is)<(h[1-6]|p|li|blockquote|pre)(\\s[^>]*)?>(.*?)</\\1>");
+        Matcher m = block.matcher(html);
+        boolean found = false;
+        while (m.find()) {
+            String tag = m.group(1).toLowerCase();
+            String text = cleanText(m.group(3));
+            if (text.isEmpty()) continue;
+            found = true;
+            if (tag.startsWith("h")) {
+                section = text;
+                continue;
+            }
+            if (text.length() < 2) continue;
+            ParaData p = new ParaData();
+            p.section = section;
+            p.text = text;
+            p.sentences = splitSentences(text);
+            if (!p.sentences.isEmpty()) {
+                book.paras.add(p);
+                book.wordCount += text.split("\\s+").length;
+            }
+        }
+        if (!found) {
+            String text = cleanText(html.replaceAll("(?i)</(div|br|tr)>", "\n"));
+            for (String line : text.split("\n")) {
+                line = line.trim();
+                if (line.length() < 20) continue;
+                ParaData p = new ParaData();
+                p.section = section;
+                p.text = line;
+                p.sentences = splitSentences(line);
+                if (!p.sentences.isEmpty()) book.paras.add(p);
+            }
+        }
+        return section;
+    }
+
+    /** Sentence split for English + Chinese, protecting common abbreviations/decimals. */
+    public static List<String> splitSentences(String text) {
+        String t = text.replaceAll("\\s+", " ").trim();
+        String shield = t
+                .replaceAll("(?i)\\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\\.g|i\\.e|U\\.S|U\\.K|a\\.m|p\\.m)\\.", "$1\u0001")
+                .replaceAll("(\\d)\\.(\\d)", "$1\u0001$2");
+        List<String> out = new ArrayList<>();
+        Matcher m = Pattern.compile("[^.!?。！？…]+[.!?。！？…]+[\"'”’）)]*|[^.!?。！？…]+$").matcher(shield);
+        while (m.find()) {
+            String s = m.group().replace('\u0001', '.').trim();
+            if (!s.isEmpty()) out.add(s);
+        }
+        if (out.isEmpty() && !t.isEmpty()) out.add(t);
+        return out;
+    }
+
+    static String cleanText(String html) {
+        String s = html.replaceAll("(?i)<br\\s*/?>", " ");
+        s = stripTags(s);
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
+    static String stripTags(String s) {
+        if (s == null) return "";
+        s = s.replaceAll("<[^>]+>", " ");
+        s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+             .replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+             .replace("&#39;", "'").replace("&mdash;", "—").replace("&ndash;", "–")
+             .replace("&hellip;", "…").replace("&ldquo;", "“").replace("&rdquo;", "”")
+             .replace("&lsquo;", "‘").replace("&rsquo;", "’");
+        Matcher num = Pattern.compile("&#(x?[0-9a-fA-F]+);").matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (num.find()) {
+            try {
+                String g = num.group(1);
+                int code = g.startsWith("x") ? Integer.parseInt(g.substring(1), 16) : Integer.parseInt(g);
+                num.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf((char) code)));
+            } catch (Exception e) {
+                num.appendReplacement(sb, " ");
+            }
+        }
+        num.appendTail(sb);
+        return sb.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    static String firstGroup(String text, String regex) {
+        if (text == null) return "";
+        Matcher m = Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(text);
+        return m.find() ? m.group(1) : "";
+    }
+
+    static String attr(String xml, String tag, String name) {
+        if (xml == null) return null;
+        String scope = xml;
+        if (tag != null) {
+            Matcher tm = Pattern.compile("<" + tag + "\\s+[^>]*>", Pattern.CASE_INSENSITIVE).matcher(xml);
+            if (!tm.find()) return null;
+            scope = tm.group();
+        }
+        Matcher m = Pattern.compile(name + "\\s*=\\s*\"([^\"]*)\"|" + name + "\\s*=\\s*'([^']*)'",
+                Pattern.CASE_INSENSITIVE).matcher(scope);
+        if (!m.find()) return null;
+        return m.group(1) != null ? m.group(1) : m.group(2);
+    }
+
+    static String normalize(String path) {
+        return path.replace('\\', '/').replaceAll("^\\./", "");
+    }
+    static String dirOf(String path) {
+        int i = path.lastIndexOf('/');
+        return i < 0 ? "" : path.substring(0, i + 1);
+    }
+    static String resolve(String base, String href) {
+        try { href = java.net.URLDecoder.decode(href, "UTF-8"); } catch (Exception ignored) {}
+        href = href.split("#")[0];
+        String joined = href.startsWith("/") ? href.substring(1) : base + href;
+        List<String> parts = new ArrayList<>();
+        for (String part : joined.split("/")) {
+            if (part.equals("..")) { if (!parts.isEmpty()) parts.remove(parts.size() - 1); }
+            else if (!part.equals(".") && !part.isEmpty()) parts.add(part);
+        }
+        return String.join("/", parts);
+    }
+    static String readText(ZipFile zip, ZipEntry e) throws Exception {
+        if (e == null) return null;
+        return new String(readBytes(zip, e), StandardCharsets.UTF_8);
+    }
+    static byte[] readBytes(ZipFile zip, ZipEntry e) throws Exception {
+        try (InputStream in = zip.getInputStream(e)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        }
+    }
+}
