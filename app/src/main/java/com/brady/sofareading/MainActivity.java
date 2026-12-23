@@ -65,6 +65,7 @@ boolean aiPanelOn = true;
 boolean lightTheme = false;
 int fontSize = 25;
 float lineSpacing = 1.55f;
+int splitLeft = 58; // reader/AI split, percent for the text pane
 LinearLayout rightPane, leftPane;
 View dividerView;
 boolean aiFullscreen = false;
@@ -98,6 +99,7 @@ aiPanelOn = prefs.getBoolean("read_ai_panel", true);
 lightTheme = prefs.getBoolean("read_light_theme", false);
 fontSize = prefs.getInt("read_font_size", 25);
 lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
+splitLeft = Math.max(46, Math.min(74, prefs.getInt("read_split_left", 58)));
 applyTheme();
 }
 
@@ -105,7 +107,8 @@ void saveReadingPrefs() {
 prefs.edit().putBoolean("read_ai_panel", aiPanelOn)
 .putBoolean("read_light_theme", lightTheme)
 .putInt("read_font_size", fontSize)
-.putFloat("read_line_spacing", lineSpacing).apply();
+.putFloat("read_line_spacing", lineSpacing)
+.putInt("read_split_left", splitLeft).apply();
 }
 
 void rebuildUi() {
@@ -346,7 +349,7 @@ paraText.setLineSpacing(0, lineSpacing);
 paraText.setPadding(0, dp(18), 0, dp(40));
 paraScroll.addView(paraText);
 left.addView(paraScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-readerView.addView(left, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 58));
+readerView.addView(left, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, splitLeft));
 
 View divider = new View(this);
 dividerView = divider;
@@ -377,7 +380,7 @@ rightText.setLineSpacing(0, lineSpacing);
 rightText.setPadding(0, dp(6), 0, dp(40));
 rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 42));
+readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - splitLeft));
 rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 if (aiFullscreen && aiPanelOn) {
 left.setVisibility(View.GONE);
@@ -642,6 +645,9 @@ return;
 }
 if (target.paras.isEmpty()) { toast("这本书还没下载"); return; }
 art = target;
+currentExplanation = "";
+explanationDone = false;
+if (rightScroll != null) rightScroll.scrollTo(0, 0);
 para = Math.min(prefs.getInt(art.id + ":para", 0), art.paras.size() - 1);
 sent = Math.min(prefs.getInt(art.id + ":sent", 0), art.paras.get(para).sentences.size() - 1);
 inReader = true;
@@ -746,9 +752,7 @@ LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tabViews[i].getLayou
 if (tlp!= null) tlp.rightMargin = dp(10);
 }
 rightText.setText(renderMarkdown(sectionOf(currentExplanation, tab)));
-if (!explanationDone && !rightManuallyScrolled) {
-rightScroll.post(() -> rightScroll.fullScroll(View.FOCUS_DOWN));
-}
+// no auto-scroll: keep wherever the user left it (top on sentence change)
 }
 
 String sectionOf(String full, int which) {
@@ -893,6 +897,7 @@ i++;
 // ---------- explanation flow ----------
 void scheduleExplain() {
 rightManuallyScrolled = false;
+if (rightScroll != null) rightScroll.scrollTo(0, 0);
 if (!aiPanelOn) { setLoading(false); return; }
 if (readerFullscreen) {
 // pure reading: never call the AI while the panel is hidden.
@@ -930,6 +935,7 @@ void regenerateExplain() {
 if (!aiPanelOn) { toast("AI 面板已关闭"); return; }
 if (Config.baseUrl.isEmpty()) { toast("还没配置 AI 地址"); return; }
 rightManuallyScrolled = false;
+if (rightScroll != null) rightScroll.scrollTo(0, 0);
 final int gen = ++generation;
 client.cancel();
 currentExplanation = "";
@@ -1206,7 +1212,7 @@ ui.post(() -> toast("打开失败：" + e.getMessage()));
 }
 
 // ---------- settings ----------
-static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
+static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "分屏比例", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
 
 String settingValue(int row) {
 switch (row) {
@@ -1221,11 +1227,12 @@ case 6: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
 case 7: return "‹ " + fontSize + " ›";
 case 8: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
 case 9: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
-case 10: return nasHost;
-case 11: return nasPath;
-case 12: return nasUser.isEmpty() ? "（未填）" : nasUser;
-case 13: return nasPass.isEmpty() ? "（未填）" : "••••••••";
-case 14: return "OK 扫描";
+case 10: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
+case 11: return nasHost;
+case 12: return nasPath;
+case 13: return nasUser.isEmpty() ? "（未填）" : nasUser;
+case 14: return nasPass.isEmpty() ? "（未填）" : "••••••••";
+case 15: return "OK 扫描";
 default: return "OK 保存";
 }
 }
@@ -1251,7 +1258,7 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 settingsRows.removeAllViews();
 for (int i = 0; i < SETTING_LABELS.length; i++) {
-if (i == 0 || i == 6 || i == 10) {
+if (i == 0 || i == 6 || i == 11) {
 TextView group = tv(i == 0 ? "AI Provider" : i == 6 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
 group.setTypeface(Typeface.DEFAULT_BOLD);
 group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
@@ -1280,7 +1287,7 @@ row.addView(value, vlp);
 settingsRows.addView(row);
 }
 settingsScroll.post(() -> {
-int childIdx = settingsFocus + (settingsFocus >= 10 ? 3 : settingsFocus >= 6 ? 2 : 1);
+int childIdx = settingsFocus + (settingsFocus >= 11 ? 3 : settingsFocus >= 6 ? 2 : 1);
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
 int y = row.getTop() - dp(120);
@@ -1295,10 +1302,10 @@ input.setSingleLine(true);
 input.setTextSize(20);
 if (row == 2) input.setText(Config.baseUrl);
 else if (row == 3) input.setText(Config.model);
-else if (row == 10) input.setText(nasHost);
-else if (row == 11) input.setText(nasPath);
-else if (row == 12) input.setText(nasUser);
-else if (row == 13) {
+else if (row == 11) input.setText(nasHost);
+else if (row == 12) input.setText(nasPath);
+else if (row == 13) input.setText(nasUser);
+else if (row == 14) {
 input.setText(nasPass);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -1316,10 +1323,10 @@ String v = input.getText().toString().trim();
 if (row == 2) Config.baseUrl = v;
 else if (row == 3) Config.model = v;
 else if (row == 4) Config.apiKey = v;
-else if (row == 10) nasHost = v;
-else if (row == 11) nasPath = v;
-else if (row == 12) nasUser = v;
-else if (row == 13) nasPass = v;
+else if (row == 11) nasHost = v;
+else if (row == 12) nasPath = v;
+else if (row == 13) nasUser = v;
+else if (row == 14) nasPass = v;
 saveNasPrefs();
 renderSettings();
 })
@@ -1370,14 +1377,24 @@ saveReadingPrefs();
 paraText.setLineSpacing(0, lineSpacing);
 rightText.setLineSpacing(0, lineSpacing);
 renderSettings();
+} else if (settingsFocus == 10) {
+splitLeft = Math.max(46, Math.min(74, splitLeft + d * 2));
+saveReadingPrefs();
+if (leftPane != null && rightPane != null) {
+((LinearLayout.LayoutParams) leftPane.getLayoutParams()).weight = splitLeft;
+((LinearLayout.LayoutParams) rightPane.getLayoutParams()).weight = 100 - splitLeft;
+leftPane.requestLayout();
+rightPane.requestLayout();
+}
+renderSettings();
 }
 return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 9)) {
+if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 10)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 10 && settingsFocus <= 13)) {
+} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 11 && settingsFocus <= 14)) {
 editSettingField(settingsFocus);
 } else if (settingsFocus == 5) {
 toast("正在测试连接…");
@@ -1385,10 +1402,10 @@ io.execute(() -> {
 String result = OllamaClient.testConnection();
 ui.post(() -> toast(result));
 });
-} else if (settingsFocus == 14) {
+} else if (settingsFocus == 15) {
 saveNasPrefs();
 scanNas(true);
-} else if (settingsFocus == 15) {
+} else if (settingsFocus == 16) {
 closeSettings(true);
 }
 return true;
