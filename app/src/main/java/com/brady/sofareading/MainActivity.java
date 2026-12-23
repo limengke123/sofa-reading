@@ -1391,6 +1391,10 @@ if (e.getAction() == KeyEvent.ACTION_DOWN) pokeFooter();
 if (settingsOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
 return handleSettingsKey(code);
 }
+if (settingsOpen && e.getAction() == KeyEvent.ACTION_UP) {
+// swallow key-up too, otherwise left/right leak into the reader (e.g. opening TOC)
+return true;
+}
 if (tocOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
 return handleTocKey(code, e.getRepeatCount());
 }
