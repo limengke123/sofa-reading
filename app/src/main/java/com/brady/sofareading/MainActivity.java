@@ -191,6 +191,7 @@ String currentExplanation = "";
 boolean explanationDone = false;
 int generation = 0;
 long okDownAt = 0;
+boolean okDownInReader = false;
 int currentSpanStart = 0;
 
 @Override protected void onCreate(Bundle saved) {
@@ -1570,6 +1571,11 @@ openSettings();
 return true;
 }
 if (e.getAction() == KeyEvent.ACTION_DOWN) {
+if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)
+&& e.getRepeatCount() == 0) {
+okDownAt = System.currentTimeMillis();
+okDownInReader = inReader;
+}
 if (!inReader) {
 if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
 focusIdx = Math.min(articles.size() - 1, focusIdx + shelfCols); renderShelf(); return true;
@@ -1632,6 +1638,8 @@ else openToc();
 return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
+if (!okDownInReader) { okDownInReader = false; return true; }
+okDownInReader = false;
 if (System.currentTimeMillis() - okDownAt > 600) {
 // long-press: text focus marks the sentence, AI focus regenerates it
 if (focusRight || aiFullscreen) regenerateExplain();
