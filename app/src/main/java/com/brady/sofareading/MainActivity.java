@@ -193,6 +193,7 @@ boolean explanationDone = false;
 int generation = 0;
 long okDownAt = 0;
 boolean okDownInReader = false;
+boolean okLongPressed = false;
 int currentSpanStart = 0;
 
 @Override protected void onCreate(Bundle saved) {
@@ -250,7 +251,7 @@ JSONArray ss = po.getJSONArray("sentences");
 for (int k = 0; k < ss.length(); k++) p.sentences.add(ss.getString(k));
 if (!p.sentences.isEmpty()) a.paras.add(p);
 }
-articles.add(a);
+if (!hiddenBooks().contains(a.id)) articles.add(a);
 }
 } catch (Exception ignored) {}
 try {
@@ -637,6 +638,36 @@ else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
 footerPos.setText(nasStatus);
 updateClock();
+}
+
+void confirmDeleteArticle() {
+if (articles.isEmpty()) return;
+final Article target = articles.get(Math.min(focusIdx, articles.size() - 1));
+String msg = target.localPath != null
+? "删除电视上的本地副本并从书架移除。NAS 上的原文件不会被删除。"
+: target.remoteUrl != null
+? "从书架移除这本书，重新扫描也不会再出现。NAS 上的原文件不会被删除。"
+: "从书架移除这篇文章。";
+new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+.setTitle("移除《" + target.title + "》？")
+.setMessage(msg)
+.setNegativeButton("取消", null)
+.setPositiveButton("移除", (d, w) -> deleteArticle(target))
+.show();
+}
+void deleteArticle(Article target) {
+if (target.localPath != null) new java.io.File(target.localPath).delete();
+if (target.coverPath != null) {
+new java.io.File(target.coverPath).delete();
+coverCache.remove(target.coverPath);
+}
+java.util.Set<String> hidden = hiddenBooks();
+hidden.add(target.id);
+prefs.edit().putStringSet("hidden_books", hidden).apply();
+articles.remove(target);
+focusIdx = Math.max(0, Math.min(focusIdx, articles.size() - 1));
+renderShelf();
+toast("已移除《" + target.title + "》");
 }
 
 void openArticle() {
@@ -1090,7 +1121,11 @@ if (!inReader) renderShelf();
 });
 });
 }
+java.util.Set<String> hiddenBooks() {
+return new java.util.HashSet<>(prefs.getStringSet("hidden_books", new java.util.HashSet<>()));
+}
 void mergeArticle(Article incoming) {
+if (hiddenBooks().contains(incoming.id)) return;
 for (int i = 0; i < articles.size(); i++) {
 if (articles.get(i).id.equals(incoming.id)) {
 if (articles.get(i).paras.isEmpty() || !incoming.paras.isEmpty()) articles.set(i, incoming);
@@ -1602,10 +1637,14 @@ openSettings();
 return true;
 }
 if (e.getAction() == KeyEvent.ACTION_DOWN) {
-if ((code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)
-&& e.getRepeatCount() == 0) {
+if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+if (e.getRepeatCount() == 0) {
 okDownAt = System.currentTimeMillis();
 okDownInReader = inReader;
+okLongPressed = (e.getFlags() & KeyEvent.FLAG_LONG_PRESS) != 0;
+} else if (e.getRepeatCount() >= 2) {
+okLongPressed = true;
+}
 }
 if (!inReader) {
 if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -1621,7 +1660,7 @@ if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
 focusIdx = Math.max(0, focusIdx - 1); renderShelf(); return true;
 }
 if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
-if (!articles.isEmpty()) openArticle(); return true;
+return true; // handled on key-up: short = open, long = delete
 }
 return super.dispatchKeyEvent(e);
 }
@@ -1652,6 +1691,13 @@ generation++; client.cancel(); renderShelf(); return true;
 case KeyEvent.KEYCODE_M:
 toggleMark(); return true;
 }
+} else if (e.getAction() == KeyEvent.ACTION_UP && !inReader
+&& (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
+if (!articles.isEmpty() && !okDownInReader) {
+if (okLongPressed || (e.getFlags() & KeyEvent.FLAG_LONG_PRESS) != 0 || System.currentTimeMillis() - okDownAt > 600) confirmDeleteArticle();
+else openArticle();
+}
+return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
 if (aiFullscreen) {
@@ -1670,7 +1716,7 @@ return true;
 && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
 if (!okDownInReader) { okDownInReader = false; return true; }
 okDownInReader = false;
-if (System.currentTimeMillis() - okDownAt > 600) {
+if (okLongPressed || (e.getFlags() & KeyEvent.FLAG_LONG_PRESS) != 0 || System.currentTimeMillis() - okDownAt > 600) {
 // long-press: text focus marks the sentence, AI focus regenerates it
 if (focusRight || aiFullscreen) regenerateExplain();
 else toggleMark();
