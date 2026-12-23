@@ -68,6 +68,7 @@ float lineSpacing = 1.55f;
 LinearLayout rightPane, leftPane;
 View dividerView;
 boolean aiFullscreen = false;
+boolean readerFullscreen = false;
 boolean focusRight = false;
 long lrDownAt = 0;
 ScrollView settingsScroll;
@@ -112,6 +113,11 @@ boolean wasReader = inReader;
 setContentView(buildUi());
 if (wasReader && art != null) {
 inReader = true;
+aiFullscreen = false;
+readerFullscreen = false;
+if (leftPane != null) { leftPane.setVisibility(View.VISIBLE); leftPane.setPadding(0, dp(10), dp(28), 0); }
+if (dividerView != null) dividerView.setVisibility(View.VISIBLE);
+if (rightPane != null) { rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE); rightPane.setPadding(dp(28), dp(10), 0, 0); }
 shelfView.setVisibility(View.GONE);
 readerView.setVisibility(View.VISIBLE);
 renderPara(aiPanelOn);
@@ -376,6 +382,12 @@ divider.setVisibility(View.GONE);
 int side = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels * 14 / 100);
 right.setPadding(side, dp(10), side, 0);
 }
+if (readerFullscreen) {
+right.setVisibility(View.GONE);
+divider.setVisibility(View.GONE);
+int side = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels * 14 / 100);
+left.setPadding(side, dp(10), side, 0);
+}
 renderFocus();
 content.addView(readerView);
 
@@ -610,7 +622,7 @@ if (i < pp.sentences.size() - 1) sb.append(" ");
 }
 sb.append("\n\n");
 }
-paraText.setTextSize(fontSize);
+paraText.setTextSize(fontSize + (readerFullscreen ? 3 : 0));
 paraText.setText(sb);
 paraText.post(() -> {
 if (paraText.getLayout() != null) {
@@ -786,19 +798,43 @@ rightManuallyScrolled = false;
 if (!aiPanelOn) { setLoading(false); return; }
 final int gen = ++generation;
 client.cancel();
+// Cache first, synchronously: returning to an explained sentence shows it
+// immediately, never a loading skeleton.
+String cached = cache.get(cacheKey(para, sent));
+if (cached != null) {
+currentExplanation = cached;
+explanationDone = true;
+setLoading(false);
+renderTabs();
+return;
+}
 currentExplanation = "";
 explanationDone = false;
 setLoading(true);
 renderTabs();
 // Debounce: only explain the sentence the user settles on.
-ui.postDelayed(() -> { if (gen == generation && inReader) explainCurrent(gen);}, 350);
+ui.postDelayed(() -> { if (gen == generation && inReader) explainCurrent(gen, false);}, 350);
 }
 
-void explainCurrent(final int gen) {
+void regenerateExplain() {
+if (!aiPanelOn) { toast("AI 面板已关闭"); return; }
+if (Config.baseUrl.isEmpty()) { toast("还没配置 AI 地址"); return; }
+rightManuallyScrolled = false;
+final int gen = ++generation;
+client.cancel();
+currentExplanation = "";
+explanationDone = false;
+setLoading(true);
+renderTabs();
+toast("重新生成这一句…");
+explainCurrent(gen, true);
+}
+
+void explainCurrent(final int gen, final boolean force) {
 final int p = para, s = sent;
 final String key = cacheKey(p, s);
 io.execute(() -> {
-String cached = cache.get(key);
+String cached = force ? null : cache.get(key);
 if (cached!= null) {
 ui.post(() -> { if (gen == generation) {
 currentExplanation = cached; explanationDone = true; setLoading(false); renderTabs();
@@ -1441,6 +1477,7 @@ return true;
 case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
 if (aiFullscreen) { toggleAiFullscreen(); return true; }
+if (readerFullscreen) { toggleReaderFullscreen(); return true; }
 generation++; client.cancel(); renderShelf(); return true;
 case KeyEvent.KEYCODE_M:
 toggleMark(); return true;
@@ -1451,7 +1488,8 @@ if (aiFullscreen) {
 int nt = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
 if (tab != nt) { tab = nt; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-if (!focusRight && aiPanelOn) { focusRight = true; tab = 0; rightManuallyScrolled = false; rightScroll.scrollTo(0, 0); renderFocus(); }
+if (readerFullscreen) { /* stay in reading fullscreen */ }
+else if (!focusRight && aiPanelOn) { focusRight = true; tab = 0; rightManuallyScrolled = false; rightScroll.scrollTo(0, 0); renderFocus(); }
 else if (focusRight && tab == 0) { tab = 1; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
 } else {
 if (focusRight && tab == 1) { tab = 0; rightManuallyScrolled = false; renderTabs(); rightScroll.scrollTo(0, 0); }
@@ -1461,8 +1499,14 @@ else openToc();
 return true;
 } else if (e.getAction() == KeyEvent.ACTION_UP && inReader
 && (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)) {
-if (System.currentTimeMillis() - okDownAt > 600) toggleMark();
-else toggleAiFullscreen();
+if (System.currentTimeMillis() - okDownAt > 600) {
+// long-press: text focus marks the sentence, AI focus regenerates it
+if (focusRight || aiFullscreen) regenerateExplain();
+else toggleMark();
+} else if (aiFullscreen) toggleAiFullscreen();
+else if (readerFullscreen) toggleReaderFullscreen();
+else if (focusRight) toggleAiFullscreen();
+else toggleReaderFullscreen();
 return true;
 }
 return super.dispatchKeyEvent(e);
@@ -1492,12 +1536,14 @@ sectionTitle.setPaintFlags(focusRight || aiFullscreen
 }
 renderTabs();
 footerHints.setText(aiFullscreen
-? "↑↓ 滚动　←→ 切换 tab　OK 返回分屏"
+? "↑↓ 滚动　←→ 切换 tab　OK 返回分屏　长按OK 重新生成"
+: readerFullscreen
+? "↑↓ 跳句　← 目录　OK 返回分屏　长按OK 标记难句"
 : focusRight
-? "↑↓ 滚动拆解　← 返回正文　→ 翻译·扩展"
+? "↑↓ 滚动拆解　← 返回正文　→ 翻译·扩展　长按OK 重新生成"
 : aiPanelOn
-? "↑↓ 跳句　← 目录　→ 拆解　OK 全屏"
-: "↑↓ 跳句　菜单键 设置　返回 书架");
+? "↑↓ 跳句　← 目录　→ 拆解　OK 正文全屏"
+: "↑↓ 跳句　OK 正文全屏　菜单键 设置　返回 书架");
 pokeFooter();
 }
 
@@ -1513,6 +1559,20 @@ rightPane.setPadding(side, dp(10), side, 0);
 } else {
 rightPane.setPadding(dp(28), dp(10), 0, 0);
 }
+renderFocus();
+}
+
+void toggleReaderFullscreen() {
+readerFullscreen = !readerFullscreen;
+rightPane.setVisibility(readerFullscreen ? View.GONE : (aiPanelOn ? View.VISIBLE : View.GONE));
+dividerView.setVisibility(readerFullscreen ? View.GONE : View.VISIBLE);
+if (readerFullscreen) {
+int side = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels * 14 / 100);
+leftPane.setPadding(side, dp(10), side, 0);
+} else {
+leftPane.setPadding(0, dp(10), dp(28), 0);
+}
+renderPara(false);
 renderFocus();
 }
 
