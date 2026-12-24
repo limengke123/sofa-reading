@@ -34,19 +34,89 @@ HttpURLConnection c = active;
 if (c!= null) c.disconnect();
 }
 
-public static String systemPrompt() {
-return "你是一位英语精读老师，学生词汇量约 B2，听力和口语较弱，目标是工作会议和电话沟通。"
+public static String langName(String lang) {
+if (lang == null) return "英语";
+switch (lang) {
+case "fr": return "法语";
+case "es": return "西班牙语";
+case "de": return "德语";
+case "it": return "意大利语";
+case "pt": return "葡萄牙语";
+case "ja": return "日语";
+case "zh": return "中文";
+case "ko": return "韩语";
+case "ru": return "俄语";
+case "nl": return "荷兰语";
+case "ar": return "阿拉伯语";
+default: return "英语";
+}
+}
+
+public static String systemPrompt() { return systemPrompt("en"); }
+
+public static String systemPrompt(String lang) {
+if (lang == null || lang.isEmpty()) lang = "en";
+String name = langName(lang);
+String intro, focus, exampleRule;
+switch (lang) {
+case "fr":
+intro = "你是一位法语精读老师，学生母语是中文，正在通过阅读学法语。";
+focus = "拆解时特别注意法语的特点：名词阴阳性与冠词、形容词性数配合、动词变位与时态语式（直陈式/条件式/虚拟式，点明为什么用这个时态）、代词位置（宾语代词、y/en、自反代词）、否定结构、介词搭配；有连读（liaison）或连诵值得注意时标出来；注意 faux amis（与英语形似义不同的词）。太基础的词跳过，但变位和性数配合即使简单也要标明。";
+exampleRule = "一个日常口语场景、一个书面阅读场景";
+break;
+case "es":
+intro = "你是一位西班牙语精读老师，学生母语是中文，正在通过阅读学西班牙语。";
+focus = "拆解时特别注意西班牙语的特点：动词变位与时态（点明为什么用这个时态，虚拟式尤其要讲触发条件）、ser/estar 的区别、por/para 的区别、宾语代词位置、名词阴阳性与配合、重音位置。太基础的词跳过，但变位和阴阳性即使简单也要标明。";
+exampleRule = "一个日常口语场景、一个书面阅读场景";
+break;
+case "de":
+intro = "你是一位德语精读老师，学生母语是中文，正在通过阅读学德语。";
+focus = "拆解时特别注意德语的特点：名词的性与格、冠词和形容词词尾变化、动词位置（主句动词第二位、从句动词后置、框式结构）、可分动词、复合词拆解、介词支配的格。太基础的词跳过，但格和语序即使简单也要标明。";
+exampleRule = "一个日常口语场景、一个书面阅读场景";
+break;
+case "it":
+intro = "你是一位意大利语精读老师，学生母语是中文，正在通过阅读学意大利语。";
+focus = "拆解时特别注意意大利语的特点：名词阴阳性与配合、动词变位与时态（虚拟式点明触发条件）、代词小品词 ci/ne、介词与冠词的合并形式、双辅音发音。太基础的词跳过，但变位和阴阳性即使简单也要标明。";
+exampleRule = "一个日常口语场景、一个书面阅读场景";
+break;
+case "pt":
+intro = "你是一位葡萄牙语精读老师，学生母语是中文，正在通过阅读学葡萄牙语。";
+focus = "拆解时特别注意葡萄牙语的特点：动词变位与时态（虚拟式点明触发条件）、ser/estar/ficar 的区别、代词位置、名词阴阳性、鼻音发音提示。太基础的词跳过，但变位和阴阳性即使简单也要标明。";
+exampleRule = "一个日常口语场景、一个书面阅读场景";
+break;
+case "ja":
+intro = "你是一位日语精读老师，学生母语是中文，正在通过阅读学日语。";
+focus = "拆解时特别注意日语的特点：助词（は/が/を/に/で等）的功能、动词活用与时态、敬体与简体的语气差别、授受/使役/被动表达、省略的主语是谁；汉字词标注假名读音。太基础的词跳过，但助词和活用即使简单也要标明。";
+exampleRule = "一个日常会话场景、一个书面阅读场景，例句标注假名读音";
+break;
+case "zh":
+intro = "你是一位中文精读老师，学生母语是中文，正在精读中文文本。";
+focus = "拆解时特别注意：成语典故的出处与用法、虚词的语气、特殊句式、修辞手法、书面语与口语的差别；文言成分要逐字落实。";
+exampleRule = "一个日常表达场景、一个书面写作场景";
+break;
+case "en":
+intro = "你是一位英语精读老师，学生词汇量约 B2，听力和口语较弱，目标是工作会议和电话沟通。";
+focus = "太基础的词（B2 以下常识词）和太简单的语法不要写出来，跳过。";
+exampleRule = "一个工作场景、一个生活场景";
+break;
+default:
+intro = "你是一位" + name + "精读老师，学生母语是中文，正在通过阅读学" + name + "。";
+focus = "拆解时特别注意" + name + "的特点：词形变化、语序、虚词或格标记、惯用搭配；太基础的词跳过，但重要的词形变化即使简单也要标明。";
+exampleRule = "一个日常口语场景、一个书面阅读场景";
+break;
+}
+return intro
 + "每次只讲解用户给出的当前句，结合段落上下文理解，但不要总结整段。"
-+ "拆解要详细、深入，宁可多讲也不要泛泛而谈；但太基础的词（B2 以下常识词）和太简单的语法不要写出来，跳过。"
++ "拆解要详细、深入，宁可多讲也不要泛泛而谈；" + focus
 + "严格按下面两个标记分段输出，不要输出标记以外的前言或结语：\n"
 + "\u3010拆解\u3011\n"
 + "用 Markdown 小标题组织，依次输出：\n### 结构\n把句子按意群切开，逐块说明主干、从句、修饰成分各自的作用，长句要画出层次。\n"
-+ "### 好表达\n挑 2-4 个值得学的词组、搭配或句型，用列表输出：- **表达**：中文意思，为什么地道。每个表达下用引用行给 2 个例句：> 例句：英文（简短中文），一个工作场景、一个生活场景。\n"
++ "### 好表达\n挑 2-4 个值得学的词组、搭配或句型，用列表输出：- **表达**：中文意思，为什么地道。每个表达下用引用行给 2 个例句：> 例句：" + name + "例句（简短中文），" + exampleRule + "。\n"
 + "### 语法点\n如有值得注意的时态、语气、省略、倒装等，单独点明；没有就省略这一节。\n"
 + "\u3010翻译扩展\u3011\n"
 + "用 Markdown 小标题组织：\n### 翻译\n> 自然的中文意译（难句在引用外补直译对照）\n"
-+ "### 扩展\n作者为什么这么写、背后的背景或潜台词，以及一个可替换的说法或仿写句式，让学生能套用到自己的工作表达里。\n"
-+ "总长度 600-900 字，用中文讲解，英文例句保留英文。";
++ "### 扩展\n作者为什么这么写、背后的背景或潜台词，以及一个可替换的说法或仿写句式，让学生能套用到自己的" + name + "表达里。\n"
++ "总长度 600-900 字，用中文讲解，例句保留" + name + "原文。";
 }
 
 public static String userPrompt(String articleTitle, String section, String paragraph, String sentence) {
@@ -59,7 +129,7 @@ return "文章：" + articleTitle + (section == null || section.isEmpty()? "": "
 /** Blocking; call from a background thread. One instance per request, so
 *  dual-lane prefetch can run two providers concurrently and cancel each
 *  independently. cancel() before explain() also takes effect. */
-public void explain(String paragraph, String sentence, String title, String section, Listener listener) {
+public void explain(String paragraph, String sentence, String title, String section, String lang, Listener listener) {
 if (cancelled) return;
 if (provider.baseUrl.isEmpty()) {
 listener.onError("还没配置 AI 地址，按菜单键打开设置");
@@ -70,8 +140,8 @@ listener.onError("还没配置模型名，按菜单键打开设置");
 return;
 }
 try {
-if (provider.isOllama()) explainOllama(paragraph, sentence, title, section, listener);
-else explainOpenAi(paragraph, sentence, title, section, listener);
+if (provider.isOllama()) explainOllama(paragraph, sentence, title, section, lang, listener);
+else explainOpenAi(paragraph, sentence, title, section, lang, listener);
 } catch (Exception e) {
 if (!cancelled) listener.onError("连不上 AI（" + provider.name + "）：" + e.getMessage());
 } finally {
@@ -79,9 +149,9 @@ active = null;
 }
 }
 
-private JSONArray messages(String paragraph, String sentence, String title, String section) throws Exception {
+private JSONArray messages(String paragraph, String sentence, String title, String section, String lang) throws Exception {
 JSONArray msgs = new JSONArray();
-msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt()));
+msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt(lang)));
 msgs.put(new JSONObject().put("role", "user")
 .put("content", userPrompt(title, section, paragraph, sentence)));
 return msgs;
@@ -96,7 +166,7 @@ conn.setConnectTimeout(8000);
 conn.setReadTimeout(120000);
 conn.setDoOutput(true);
 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-conn.setRequestProperty("User-Agent", "SofaReading/0.9.0 (Android TV)");
+conn.setRequestProperty("User-Agent", "SofaReading/0.10.0 (Android TV)");
 if (auth && !provider.apiKey.isEmpty()) {
 conn.setRequestProperty("Authorization", "Bearer " + provider.apiKey);
 }
@@ -116,14 +186,14 @@ return sb.toString();
 } catch (Exception e) { return ""; }
 }
 
-private void explainOllama(String paragraph, String sentence, String title, String section,
+private void explainOllama(String paragraph, String sentence, String title, String section, String lang,
 Listener listener) throws Exception {
 JSONObject body = new JSONObject();
 body.put("model", provider.model);
 body.put("stream", true);
 body.put("think", false);
 body.put("keep_alive", Config.KEEP_ALIVE);
-body.put("messages", messages(paragraph, sentence, title, section));
+body.put("messages", messages(paragraph, sentence, title, section, lang));
 JSONObject options = new JSONObject();
 options.put("temperature", 0.4);
 options.put("num_predict", 1400);
@@ -155,7 +225,7 @@ if (obj.optBoolean("done", false)) break;
 if (!cancelled) listener.onDone(full.toString());
 }
 
-private void explainOpenAi(String paragraph, String sentence, String title, String section,
+private void explainOpenAi(String paragraph, String sentence, String title, String section, String lang,
 Listener listener) throws Exception {
 JSONObject body = new JSONObject();
 body.put("model", provider.model);
@@ -171,7 +241,7 @@ if (provider.baseUrl.contains("megaseek.dev")) {
 // or reinterpret this value.
 body.put("reasoning_effort", "none");
 }
-body.put("messages", messages(paragraph, sentence, title, section));
+body.put("messages", messages(paragraph, sentence, title, section, lang));
 HttpURLConnection conn = post("/chat/completions", body, true);
 int code = conn.getResponseCode();
 if (code != 200) {
@@ -210,7 +280,7 @@ URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
 conn.setConnectTimeout(8000);
 conn.setReadTimeout(15000);
-conn.setRequestProperty("User-Agent", "SofaReading/0.9.0 (Android TV)");
+conn.setRequestProperty("User-Agent", "SofaReading/0.10.0 (Android TV)");
 if (!Config.isOllama() && Config.apiKey != null && !Config.apiKey.isEmpty()) {
 conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
 }
