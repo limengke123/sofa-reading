@@ -117,7 +117,7 @@ lightTheme = prefs.getBoolean("read_light_theme", false);
 fontSize = prefs.getInt("read_font_size", 25);
 // First upgrade keeps the AI size the user already sees (fontSize - 6);
 // after that the two sizes move independently.
-aiFontSize = Math.max(16, Math.min(28,
+aiFontSize = Math.max(12, Math.min(28,
 prefs.getInt("ai_font_size", Math.max(16, fontSize - 6))));
 lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
 splitLeft = Math.max(46, Math.min(74, prefs.getInt("read_split_left", 58)));
@@ -2336,12 +2336,12 @@ if (!aiPanelOn) cancelAllAi();
 renderSettings();
 } else if (settingsFocus == 14) {
 // Original-text size only; the AI pane keeps its own size.
-fontSize = Math.max(19, Math.min(34, fontSize + d * 2));
+fontSize = Math.max(15, Math.min(34, fontSize + d * 2));
 saveReadingPrefs();
 paraText.setTextSize(fontSize + (readerFullscreen ? 3 : 0));
 renderSettings();
 } else if (settingsFocus == 27) {
-aiFontSize = Math.max(16, Math.min(28, aiFontSize + d));
+aiFontSize = Math.max(12, Math.min(28, aiFontSize + d));
 saveReadingPrefs();
 rightText.setTextSize(aiFontSize + (aiFullscreen ? 3 : 0));
 renderSettings();
