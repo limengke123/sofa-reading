@@ -20,6 +20,10 @@ public class Epub {
         public String section = "";
         public String text = "";
         public List<String> sentences = new ArrayList<>();
+        /** False when dash-chunking changed the sentence count vs the old
+         *  punctuation-only split, so index-keyed caches/marks from before
+         *  may point at a different chunk in this paragraph. */
+        public boolean splitStable = true;
     }
     public static class Book {
         public String title = "";
@@ -164,7 +168,7 @@ public class Epub {
                         ParaData pd = new ParaData();
                         pd.section = section;
                         pd.text = text;
-                        pd.sentences = splitSentences(text);
+                        fillSentences(pd, text);
                         if (!pd.sentences.isEmpty()) {
                             book.paras.add(pd);
                             book.wordCount += text.split("\\s+").length;
@@ -183,7 +187,7 @@ public class Epub {
                 ParaData pd = new ParaData();
                 pd.section = section;
                 pd.text = line;
-                pd.sentences = splitSentences(line);
+                fillSentences(pd, line);
                 if (!pd.sentences.isEmpty()) book.paras.add(pd);
             }
         }
@@ -294,8 +298,19 @@ public class Epub {
             + ")\\.",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
-    /** Sentence split for Latin/CJK scripts, protecting abbreviations/decimals. */
+    static void fillSentences(ParaData pd, String text) {
+        List<String> base = splitSentencesBase(text);
+        pd.sentences = splitDashChunks(base);
+        pd.splitStable = base.size() == pd.sentences.size();
+    }
+
+    /** Sentence split for Latin/CJK scripts, protecting abbreviations/decimals,
+     *  then dash-aware chunking of over-long sentences (see splitDashChunk). */
     public static List<String> splitSentences(String text) {
+        return splitDashChunks(splitSentencesBase(text));
+    }
+
+    static List<String> splitSentencesBase(String text) {
         String t = text.replaceAll("\\s+", " ").trim();
         // Shield every dot inside an abbreviation (e.g. -> e\u0001g\u0001)
         Matcher ab = ABBREV.matcher(t);
@@ -324,6 +339,112 @@ public class Epub {
         }
         if (out.isEmpty() && !t.isEmpty()) out.add(t);
         return out;
+    }
+
+
+    /**
+     * Authors (Dan Koe especially) join two clauses or flatten a bullet list
+     * with " - " instead of terminal punctuation, producing 40-75 word
+     * "sentences" that are miserable to dissect one highlight at a time.
+     * Split those at the dash, conservatively:
+     *  - bullet lists ("- Reject... - Dive...", or 2+ hyphen separators):
+     *    every item becomes its own chunk, bullet markers stripped;
+     *  - one hyphen in a long sentence (>=24 words): clause split;
+     *  - one en/em dash in a very long sentence (>=32 words, both sides
+     *    substantial, so "Dissonance – They feel..." labels stay intact);
+     *  - paired en/em dashes only when the tail resumes with a conjunction
+     *    ("does – we create... – but they don't..."), never for parenthetical
+     *    insertions ("resources – which may... – to achieve that").
+     * Clause chunks keep the trailing dash so the reader sees the sentence
+     * continues; list items do not.
+     */
+    static List<String> splitDashChunks(List<String> base) {
+        List<String> out = new ArrayList<>();
+        for (String sentence : base) out.addAll(splitDashChunk(sentence));
+        return out;
+    }
+
+    static int wordCount(String text) {
+        String t = text.trim();
+        return t.isEmpty() ? 0 : t.split("\\s+").length;
+    }
+
+    static List<String> splitDashChunk(String sentence) {
+        String s = sentence.trim();
+        boolean listMode = s.matches("^[-–•]\\s+.*");
+        String body = listMode ? s.replaceFirst("^[-–•]\\s+", "") : s;
+        Matcher m = Pattern.compile("\\s+([-–—])\\s+").matcher(body);
+        List<int[]> seps = new ArrayList<>();
+        List<String> dashes = new ArrayList<>();
+        while (m.find()) {
+            seps.add(new int[]{m.start(), m.end()});
+            dashes.add(m.group(1));
+        }
+        List<String> single = new ArrayList<>();
+        if (seps.isEmpty()) {
+            if (!body.isEmpty()) single.add(body);
+            return single;
+        }
+        List<String> segments = new ArrayList<>();
+        int start = 0;
+        for (int[] sep : seps) {
+            segments.add(body.substring(start, sep[0]).trim());
+            start = sep[1];
+        }
+        segments.add(body.substring(start).trim());
+
+        int hyphenCount = 0;
+        for (String d : dashes) if (d.equals("-")) hyphenCount++;
+        int total = wordCount(body);
+        boolean[] split = new boolean[seps.size()];
+        boolean[] clause = new boolean[seps.size()];
+        if (listMode || hyphenCount >= 2) {
+            for (int i = 0; i < seps.size(); i++) {
+                if (dashes.get(i).equals("-")
+                        && wordCount(segments.get(i)) >= 2
+                        && wordCount(segments.get(i + 1)) >= 2) {
+                    split[i] = true;
+                }
+            }
+        } else if (seps.size() == 1) {
+            int prev = wordCount(segments.get(0));
+            int next = wordCount(segments.get(1));
+            if (dashes.get(0).equals("-")) {
+                if (total >= 24 && prev >= 4 && next >= 3) split[0] = clause[0] = true;
+            } else if (total >= 32 && prev >= 8 && next >= 6) {
+                split[0] = clause[0] = true;
+            }
+        } else if (seps.size() == 2 && hyphenCount == 0 && total >= 32
+                && wordCount(segments.get(0)) >= 5
+                && wordCount(segments.get(1)) >= 5
+                && wordCount(segments.get(2)) >= 5) {
+            String first = segments.get(2).trim().split("\\s+")[0]
+                    .toLowerCase().replaceAll("[^a-zà-ÿ]", "");
+            if (first.matches("but|and|so|yet|however|while|whereas|though|although")) {
+                split[0] = clause[0] = true;
+                split[1] = clause[1] = true;
+            }
+        }
+        boolean any = false;
+        for (boolean b : split) any |= b;
+        if (!any) {
+            single.add(body);
+            return single;
+        }
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder(segments.get(0));
+        for (int i = 0; i < seps.size(); i++) {
+            if (split[i]) {
+                if (clause[i]) cur.append(" ").append(dashes.get(i));
+                out.add(cur.toString().trim());
+                cur = new StringBuilder(segments.get(i + 1));
+            } else {
+                cur.append(" ").append(dashes.get(i)).append(" ").append(segments.get(i + 1));
+            }
+        }
+        out.add(cur.toString().trim());
+        out.removeIf(String::isEmpty);
+        return out.isEmpty() ? single : out;
     }
 
     static String cleanText(String html) {
