@@ -2,7 +2,10 @@ package com.brady.sofareading;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -12,6 +15,7 @@ import android.speech.tts.TextToSpeech;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.BackgroundColorSpan;
+import android.text.style.LineBackgroundSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.UnderlineSpan;
@@ -46,19 +50,21 @@ import java.util.concurrent.Executors;
 * Remote: ↑↓ sentence, ←→ right-panel tab, OK speak, long-press OK mark, Back shelf.
 */
 public class MainActivity extends Activity {
-static int BG = Color.parseColor("#0D1117");
-static int PANEL = Color.parseColor("#161C26");
-static int PANEL2 = Color.parseColor("#1C2432");
-static int TEXT = Color.parseColor("#F2F4F8");
-static int MUTED = Color.parseColor("#9AA7BA");
-static int DIM = Color.parseColor("#77839A");
+// Warm, low-glare palette: soft charcoal + ivory text (not pure black/white,
+// which halates on a TV), amber marker highlight matching the accent.
+static int BG = Color.parseColor("#131214");
+static int PANEL = Color.parseColor("#1C1B1E");
+static int PANEL2 = Color.parseColor("#262428");
+static int TEXT = Color.parseColor("#EDE8DC");
+static int MUTED = Color.parseColor("#A9A398");
+static int DIM = Color.parseColor("#7D786E");
 static int ACCENT = Color.parseColor("#FFB454");
-static int ACCENT2 = Color.parseColor("#6EE7C8");
-static int LINE = Color.parseColor("#2A3446");
-static int HIGHLIGHT = Color.parseColor("#123B33");
-static int SENT_PAST = Color.parseColor("#C3CCDB");
-static int SENT_NEXT = Color.parseColor("#8B97AB");
-static int SENT_FAR = Color.parseColor("#5E6B80");
+static int ACCENT2 = Color.parseColor("#7FD1B9");
+static int LINE = Color.parseColor("#2E2C30");
+static int HIGHLIGHT = Color.parseColor("#4DFFB454"); // amber wash, 30% alpha
+static int SENT_PAST = Color.parseColor("#C9C2B4");
+static int SENT_NEXT = Color.parseColor("#9D978A");
+static int SENT_FAR = Color.parseColor("#716B60");
 
 // reading preferences
 boolean aiPanelOn = true;
@@ -67,6 +73,8 @@ int fontSize = 25;
 float lineSpacing = 1.55f;
 int splitLeft = 58; // reader/AI split, percent for the text pane
 String langMode = "auto"; // auto/en/fr/es/de/it/ja/zh, per-book override in prefs
+String fontFamily = "serif"; // serif=Literata, sans=Atkinson, system
+Typeface literataTf, atkinsonTf, literataBoldTf, atkinsonBoldTf;
 LinearLayout rightPane, leftPane;
 View dividerView;
 boolean aiFullscreen = false;
@@ -77,21 +85,21 @@ ScrollView settingsScroll;
 
 void applyTheme() {
 if (lightTheme) {
-BG = Color.parseColor("#F6F1E7"); PANEL = Color.parseColor("#FFFFFF");
-PANEL2 = Color.parseColor("#EFE6D2"); TEXT = Color.parseColor("#232936");
-MUTED = Color.parseColor("#6E7686"); DIM = Color.parseColor("#9AA0AE");
-ACCENT = Color.parseColor("#C77400"); ACCENT2 = Color.parseColor("#0E7A63");
-LINE = Color.parseColor("#DED2B8"); HIGHLIGHT = Color.parseColor("#C4E8D4");
-SENT_PAST = Color.parseColor("#4A5265"); SENT_NEXT = Color.parseColor("#8A91A1");
-SENT_FAR = Color.parseColor("#B4B9C4");
+BG = Color.parseColor("#F7F1E5"); PANEL = Color.parseColor("#FFFDF8");
+PANEL2 = Color.parseColor("#EFE5D0"); TEXT = Color.parseColor("#2E2A23");
+MUTED = Color.parseColor("#6F6759"); DIM = Color.parseColor("#9C9484");
+ACCENT = Color.parseColor("#B96A00"); ACCENT2 = Color.parseColor("#0E7A63");
+LINE = Color.parseColor("#E2D7BE"); HIGHLIGHT = Color.parseColor("#59E8A33D");
+SENT_PAST = Color.parseColor("#4F4A3E"); SENT_NEXT = Color.parseColor("#7E7767");
+SENT_FAR = Color.parseColor("#A79D89");
 } else {
-BG = Color.parseColor("#0D1117"); PANEL = Color.parseColor("#161C26");
-PANEL2 = Color.parseColor("#1C2432"); TEXT = Color.parseColor("#F2F4F8");
-MUTED = Color.parseColor("#9AA7BA"); DIM = Color.parseColor("#77839A");
-ACCENT = Color.parseColor("#FFB454"); ACCENT2 = Color.parseColor("#6EE7C8");
-LINE = Color.parseColor("#2A3446"); HIGHLIGHT = Color.parseColor("#123B33");
-SENT_PAST = Color.parseColor("#C3CCDB"); SENT_NEXT = Color.parseColor("#8B97AB");
-SENT_FAR = Color.parseColor("#5E6B80");
+BG = Color.parseColor("#131214"); PANEL = Color.parseColor("#1C1B1E");
+PANEL2 = Color.parseColor("#262428"); TEXT = Color.parseColor("#EDE8DC");
+MUTED = Color.parseColor("#A9A398"); DIM = Color.parseColor("#7D786E");
+ACCENT = Color.parseColor("#FFB454"); ACCENT2 = Color.parseColor("#7FD1B9");
+LINE = Color.parseColor("#2E2C30"); HIGHLIGHT = Color.parseColor("#4DFFB454");
+SENT_PAST = Color.parseColor("#C9C2B4"); SENT_NEXT = Color.parseColor("#9D978A");
+SENT_FAR = Color.parseColor("#716B60");
 }
 }
 
@@ -105,6 +113,7 @@ tab = prefs.getInt("read_ai_tab", 0) == 1 ? 1 : 0;
 prefetchDepth = prefs.getInt("read_prefetch_depth", 4);
 if (prefetchDepth != 0 && prefetchDepth != 2 && prefetchDepth != 4 && prefetchDepth != 6) prefetchDepth = 4;
 langMode = prefs.getString("read_lang_mode", "auto");
+fontFamily = prefs.getString("read_font_family", "serif");
 applyTheme();
 }
 
@@ -115,7 +124,40 @@ prefs.edit().putBoolean("read_ai_panel", aiPanelOn)
 .putFloat("read_line_spacing", lineSpacing)
 .putInt("read_split_left", splitLeft)
 .putInt("read_prefetch_depth", prefetchDepth)
-.putString("read_lang_mode", langMode).apply();
+.putString("read_lang_mode", langMode)
+.putString("read_font_family", fontFamily).apply();
+}
+
+/** Bundled Latin reading fonts (system serif on CN TVs maps to the Latin
+*  glyphs of a CJK font, which read poorly for English/French). CJK text
+*  still falls back to the system font automatically. */
+Typeface readingTypeface() {
+try {
+if ("sans".equals(fontFamily)) {
+if (atkinsonTf == null) atkinsonTf = new Typeface.Builder(getAssets(), "fonts/Atkinson-Regular.ttf").build();
+if (atkinsonTf != null) return atkinsonTf;
+} else if ("serif".equals(fontFamily)) {
+if (literataTf == null) literataTf = new Typeface.Builder(getAssets(), "fonts/Literata.ttf")
+.setFontVariationSettings("'opsz' 24, 'wght' 460").build();
+if (literataTf != null) return literataTf;
+}
+} catch (Exception ignored) {}
+return "sans".equals(fontFamily) ? Typeface.SANS_SERIF : Typeface.SERIF;
+}
+
+/** Real bold instance for cover titles, not synthetic emboldening. */
+Typeface readingTypefaceBold() {
+try {
+if ("sans".equals(fontFamily)) {
+if (atkinsonBoldTf == null) atkinsonBoldTf = new Typeface.Builder(getAssets(), "fonts/Atkinson-Bold.ttf").build();
+if (atkinsonBoldTf != null) return atkinsonBoldTf;
+} else if ("serif".equals(fontFamily)) {
+if (literataBoldTf == null) literataBoldTf = new Typeface.Builder(getAssets(), "fonts/Literata.ttf")
+.setFontVariationSettings("'opsz' 32, 'wght' 650").build();
+if (literataBoldTf != null) return literataBoldTf;
+}
+} catch (Exception ignored) {}
+return Typeface.create(readingTypeface(), Typeface.BOLD);
 }
 
 void rebuildUi() {
@@ -240,6 +282,37 @@ return new String(buf, 0, off, StandardCharsets.UTF_8);
 } catch (Exception e) { return "";}
 }
 
+/** Rounded highlight centered on the glyphs. BackgroundColorSpan paints
+*  the full line box including leading, so with 1.55 line spacing the text
+*  sits at the top of a tall rectangle; this draws from cap-height to just
+*  below the descender instead. spanStart/spanEnd must be set by the caller
+*  because drawBackground only receives the line's range. */
+static class HighlightSpan implements LineBackgroundSpan {
+final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+final RectF rect = new RectF();
+final float padX, radius;
+int spanStart = -1, spanEnd = -1;
+HighlightSpan(int color, float padX, float radius) {
+paint.setColor(color);
+this.padX = padX;
+this.radius = radius;
+}
+public void drawBackground(Canvas canvas, Paint p, int left, int right,
+int top, int baseline, int bottom, CharSequence text, int start, int end, int lineNumber) {
+if (spanStart < 0) return;
+int segStart = Math.max(start, spanStart);
+int segEnd = Math.min(end, spanEnd);
+while (segEnd > segStart && text.charAt(segEnd - 1) == ' ') segEnd--;
+while (segStart < segEnd && text.charAt(segStart) == ' ') segStart++;
+if (segEnd <= segStart) return;
+float x1 = left + p.measureText(text, start, segStart);
+float x2 = left + p.measureText(text, start, segEnd);
+float ts = p.getTextSize();
+rect.set(x1 - padX, baseline - ts * 0.84f, x2 + padX, baseline + ts * 0.30f);
+canvas.drawRoundRect(rect, radius, radius, paint);
+}
+}
+
 void loadData() {
 try {
 JSONObject root = new JSONObject(readAsset("articles.json"));
@@ -355,9 +428,12 @@ left.addView(readerHeader);
 paraScroll = new ScrollView(this);
 paraScroll.setVerticalScrollBarEnabled(false);
 paraText = tv("", 27, TEXT);
-paraText.setTypeface(Typeface.SERIF);
+paraText.setTypeface(readingTypeface());
 paraText.setLineSpacing(0, lineSpacing);
-paraText.setPadding(0, dp(18), 0, dp(40));
+paraText.setLetterSpacing(0.008f);
+paraText.setIncludeFontPadding(false);
+// Side padding gives the highlight pill room so it is not clipped at line edges.
+paraText.setPadding(dp(10), dp(18), dp(10), dp(40));
 paraScroll.addView(paraText);
 left.addView(paraScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 readerView.addView(left, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, splitLeft));
@@ -388,7 +464,9 @@ rightScroll = new ScrollView(this);
 rightScroll.setVerticalScrollBarEnabled(false);
 rightText = tv("", Math.max(16, fontSize - 6), TEXT);
 rightText.setLineSpacing(0, lineSpacing);
-rightText.setPadding(0, dp(6), 0, dp(40));
+rightText.setLetterSpacing(0.005f);
+rightText.setIncludeFontPadding(false);
+rightText.setPadding(dp(8), dp(6), dp(8), dp(40));
 rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - splitLeft));
@@ -557,7 +635,7 @@ LinearLayout coverTexts = new LinearLayout(this);
 coverTexts.setOrientation(LinearLayout.VERTICAL);
 coverTexts.setPadding(dp(16), dp(16), dp(16), dp(14));
 TextView coverTitle = tv(a.title, 19, 0xFFFFFFFF);
-coverTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+coverTitle.setTypeface(readingTypefaceBold());
 coverTitle.setLineSpacing(0, 1.25f);
 coverTexts.addView(coverTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 View rule = new View(this);
@@ -770,7 +848,9 @@ boolean past = pi < para || (pi == para && i < sent);
 if (current) {
 currentSpanStart = start;
 sb.setSpan(new ForegroundColorSpan(TEXT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-sb.setSpan(new BackgroundColorSpan(HIGHLIGHT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+HighlightSpan hl = new HighlightSpan(HIGHLIGHT, dp(7), dp(7));
+hl.spanStart = start; hl.spanEnd = end;
+sb.setSpan(hl, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (pi == para) {
 sb.setSpan(new ForegroundColorSpan(past ? SENT_PAST : SENT_NEXT),
 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -782,7 +862,10 @@ sb.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
 if (i < pp.sentences.size() - 1) sb.append(" ");
 }
+int gapStart = sb.length();
 sb.append("\n\n");
+// Half-height blank line: paragraph break without a full empty line of air.
+sb.setSpan(new RelativeSizeSpan(0.5f), gapStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
 paraText.setTextSize(fontSize + (readerFullscreen ? 3 : 0));
 paraText.setText(sb);
@@ -887,7 +970,9 @@ if (isHeading) {
 out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new ForegroundColorSpan(ACCENT), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new RelativeSizeSpan(heading <= 2 ? 1.16f : 1.08f), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new BackgroundColorSpan(PANEL2), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+HighlightSpan hh = new HighlightSpan(PANEL2, dp(7), dp(6));
+hh.spanStart = lineStart; hh.spanEnd = lineEnd;
+out.setSpan(hh, lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (isQuote || isExample) {
 out.setSpan(new android.text.style.LeadingMarginSpan.Standard(dp(18), dp(18)), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new BackgroundColorSpan(PANEL2), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -914,7 +999,6 @@ int start = out.length();
 appendInline(out, s.substring(i + 2, end));
 out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new ForegroundColorSpan(ACCENT2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new BackgroundColorSpan(PANEL2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 i = end + 2;
 continue;
 }
@@ -926,7 +1010,9 @@ if (end > i + 1) {
 int start = out.length();
 out.append(s.substring(i + 1, end));
 out.setSpan(new android.text.style.TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new BackgroundColorSpan(PANEL2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+HighlightSpan hc = new HighlightSpan(PANEL2, dp(5), dp(5));
+hc.spanStart = start; hc.spanEnd = out.length();
+out.setSpan(hc, start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new ForegroundColorSpan(ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 i = end + 1;
 continue;
@@ -1497,7 +1583,7 @@ ui.post(() -> toast("打开失败：" + e.getMessage()));
 }
 
 // ---------- settings ----------
-static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "分屏比例", "双路预取", "精读语言", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
+static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "字体", "主题", "行距", "分屏比例", "双路预取", "精读语言", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
 
 String settingValue(int row) {
 switch (row) {
@@ -1510,16 +1596,17 @@ case 4: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
 case 5: return "OK 测试当前配置";
 case 6: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
 case 7: return "‹ " + fontSize + " ›";
-case 8: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
-case 9: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
-case 10: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
-case 11: return "‹ " + (prefetchDepth == 0 ? "关" : "开 · 后" + prefetchDepth + "句") + " ›";
-case 12: return "‹ " + langSettingLabel() + " ›";
-case 13: return nasHost;
-case 14: return nasPath;
-case 15: return nasUser.isEmpty() ? "（未填）" : nasUser;
-case 16: return nasPass.isEmpty() ? "（未填）" : "••••••••";
-case 17: return "OK 扫描";
+case 8: return "‹ " + ("sans".equals(fontFamily) ? "无衬线 Atkinson" : "system".equals(fontFamily) ? "系统字体" : "衬线 Literata") + " ›";
+case 9: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
+case 10: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
+case 11: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
+case 12: return "‹ " + (prefetchDepth == 0 ? "关" : "开 · 后" + prefetchDepth + "句") + " ›";
+case 13: return "‹ " + langSettingLabel() + " ›";
+case 14: return nasHost;
+case 15: return nasPath;
+case 16: return nasUser.isEmpty() ? "（未填）" : nasUser;
+case 17: return nasPass.isEmpty() ? "（未填）" : "••••••••";
+case 18: return "OK 扫描";
 default: return "OK 保存";
 }
 }
@@ -1555,7 +1642,7 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 settingsRows.removeAllViews();
 for (int i = 0; i < SETTING_LABELS.length; i++) {
-if (i == 0 || i == 6 || i == 13) {
+if (i == 0 || i == 6 || i == 14) {
 TextView group = tv(i == 0 ? "AI Provider" : i == 6 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
 group.setTypeface(Typeface.DEFAULT_BOLD);
 group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
@@ -1584,7 +1671,7 @@ row.addView(value, vlp);
 settingsRows.addView(row);
 }
 settingsScroll.post(() -> {
-int childIdx = settingsFocus + (settingsFocus >= 13 ? 3 : settingsFocus >= 6 ? 2 : 1);
+int childIdx = settingsFocus + (settingsFocus >= 14 ? 3 : settingsFocus >= 6 ? 2 : 1);
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
 int y = row.getTop() - dp(120);
@@ -1599,10 +1686,10 @@ input.setSingleLine(true);
 input.setTextSize(20);
 if (row == 2) input.setText(Config.baseUrl);
 else if (row == 3) input.setText(Config.model);
-else if (row == 13) input.setText(nasHost);
-else if (row == 14) input.setText(nasPath);
-else if (row == 15) input.setText(nasUser);
-else if (row == 16) {
+else if (row == 14) input.setText(nasHost);
+else if (row == 15) input.setText(nasPath);
+else if (row == 16) input.setText(nasUser);
+else if (row == 17) {
 input.setText(nasPass);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -1620,10 +1707,10 @@ String v = input.getText().toString().trim();
 if (row == 2) Config.baseUrl = v;
 else if (row == 3) Config.model = v;
 else if (row == 4) Config.apiKey = v;
-else if (row == 13) nasHost = v;
-else if (row == 14) nasPath = v;
-else if (row == 15) nasUser = v;
-else if (row == 16) nasPass = v;
+else if (row == 14) nasHost = v;
+else if (row == 15) nasPath = v;
+else if (row == 16) nasUser = v;
+else if (row == 17) nasPass = v;
 saveNasPrefs();
 renderSettings();
 })
@@ -1664,17 +1751,26 @@ paraText.setTextSize(fontSize);
 rightText.setTextSize(Math.max(16, fontSize - 6));
 renderSettings();
 } else if (settingsFocus == 8) {
+String[] fonts = {"serif", "sans", "system"};
+int fidx = 0;
+for (int i = 0; i < fonts.length; i++) if (fonts[i].equals(fontFamily)) fidx = i;
+fontFamily = fonts[(fidx + d + fonts.length) % fonts.length];
+saveReadingPrefs();
+paraText.setTypeface(readingTypeface());
+if (inReader && art != null) renderPara(false); else renderShelf();
+renderSettings();
+} else if (settingsFocus == 9) {
 lightTheme = !lightTheme;
 saveReadingPrefs();
 applyTheme();
 rebuildUi();
-} else if (settingsFocus == 9) {
+} else if (settingsFocus == 10) {
 lineSpacing = Math.max(1.25f, Math.min(2.0f, lineSpacing + d * 0.15f));
 saveReadingPrefs();
 paraText.setLineSpacing(0, lineSpacing);
 rightText.setLineSpacing(0, lineSpacing);
 renderSettings();
-} else if (settingsFocus == 10) {
+} else if (settingsFocus == 11) {
 splitLeft = Math.max(46, Math.min(74, splitLeft + d * 2));
 saveReadingPrefs();
 if (leftPane != null && rightPane != null) {
@@ -1684,7 +1780,7 @@ leftPane.requestLayout();
 rightPane.requestLayout();
 }
 renderSettings();
-} else if (settingsFocus == 12) {
+} else if (settingsFocus == 13) {
 // In the reader this sets a per-book override (remembered for this
 // book); on the shelf it sets the global mode. Auto clears the override.
 String[] modes = {"auto", "en", "fr", "es", "de", "it", "ja", "zh"};
@@ -1705,7 +1801,7 @@ langMode = next;
 saveReadingPrefs();
 }
 renderSettings();
-} else if (settingsFocus == 11) {
+} else if (settingsFocus == 12) {
 int[] depths = {0, 2, 4, 6};
 int idx = 0;
 for (int i = 0; i < depths.length; i++) if (depths[i] == prefetchDepth) idx = i;
@@ -1725,9 +1821,9 @@ return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 12)) {
+if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 13)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 13 && settingsFocus <= 16)) {
+} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 14 && settingsFocus <= 17)) {
 editSettingField(settingsFocus);
 } else if (settingsFocus == 5) {
 toast("正在测试连接…");
@@ -1735,10 +1831,10 @@ io.execute(() -> {
 String result = OllamaClient.testConnection();
 ui.post(() -> toast(result));
 });
-} else if (settingsFocus == 17) {
+} else if (settingsFocus == 18) {
 saveNasPrefs();
 scanNas(true);
-} else if (settingsFocus == 18) {
+} else if (settingsFocus == 19) {
 closeSettings(true);
 }
 return true;
