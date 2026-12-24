@@ -101,6 +101,8 @@ fontSize = prefs.getInt("read_font_size", 25);
 lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
 splitLeft = Math.max(46, Math.min(74, prefs.getInt("read_split_left", 58)));
 tab = prefs.getInt("read_ai_tab", 0) == 1 ? 1 : 0;
+prefetchDepth = prefs.getInt("read_prefetch_depth", 4);
+if (prefetchDepth != 0 && prefetchDepth != 2 && prefetchDepth != 4 && prefetchDepth != 6) prefetchDepth = 4;
 applyTheme();
 }
 
@@ -109,7 +111,8 @@ prefs.edit().putBoolean("read_ai_panel", aiPanelOn)
 .putBoolean("read_light_theme", lightTheme)
 .putInt("read_font_size", fontSize)
 .putFloat("read_line_spacing", lineSpacing)
-.putInt("read_split_left", splitLeft).apply();
+.putInt("read_split_left", splitLeft)
+.putInt("read_prefetch_depth", prefetchDepth).apply();
 }
 
 void rebuildUi() {
@@ -149,7 +152,6 @@ final Map<String, String> samples = new HashMap<>(); // articleId|p:s -> marked 
 final Handler ui = new Handler(Looper.getMainLooper());
 final ExecutorService io = Executors.newSingleThreadExecutor();
 CacheDb cache;
-OllamaClient client = new OllamaClient();
 TextToSpeech tts;
 SharedPreferences prefs;
 
@@ -217,7 +219,8 @@ if (status == TextToSpeech.SUCCESS) tts.setLanguage(Locale.US);
 }
 
 @Override protected void onDestroy() {
-client.cancel();
+cancelAllAi();
+aiExec.shutdownNow();
 if (tts!= null) tts.shutdown();
 io.shutdownNow();
 super.onDestroy();
@@ -470,6 +473,7 @@ return root;
 }
 
 void renderShelf() {
+cancelAllAi();
 inReader = false;
 shelfView.setVisibility(View.VISIBLE);
 readerView.setVisibility(View.GONE);
@@ -677,6 +681,8 @@ downloadAndOpen(target);
 return;
 }
 if (target.paras.isEmpty()) { toast("这本书还没下载"); return; }
+cancelAllAi();
+synchronized (aiLock) { prefetchAttempts.clear(); failedCurrentKey = ""; }
 art = target;
 currentExplanation = "";
 explanationDone = false;
@@ -928,16 +934,59 @@ i++;
 }
 }
 
-// ---------- explanation flow ----------
+// ---------- explanation flow: dual-lane prefetch ----------
+// The current sentence runs on the primary provider. The next
+// prefetchDepth sentences are split between the primary and secondary
+// lanes (local Ollama + cloud): whichever lane frees first takes the next
+// uncached sentence, so the faster lane naturally does more. The cache
+// stays model-agnostic. Prefetch failures are silent and fail over to the
+// other lane; only a current sentence failing on both lanes shows an error.
+static class AiJob {
+String artId; int p, s; String key;
+boolean current; boolean failoverTried; boolean primaryLane;
+Config.Provider provider; OllamaClient client;
+volatile boolean cancelled; volatile String partial = ""; long lastUi = 0;
+}
+final Object aiLock = new Object();
+final ExecutorService aiExec = Executors.newFixedThreadPool(4);
+AiJob primaryJob, secondaryJob;
+long primaryDownUntil = 0, secondaryDownUntil = 0;
+boolean aiRetryScheduled = false;
+String failedCurrentKey = ""; long failedCurrentAt = 0;
+final Map<String, Integer> prefetchAttempts = new HashMap<>();
+int prefetchDepth = 4;
+
+void cancelJobLocked(AiJob job) {
+if (job == null) return;
+job.cancelled = true;
+if (job.client != null) job.client.cancel();
+if (primaryJob == job) primaryJob = null;
+if (secondaryJob == job) secondaryJob = null;
+}
+void cancelAllAi() {
+synchronized (aiLock) { cancelJobLocked(primaryJob); cancelJobLocked(secondaryJob); }
+}
+AiJob jobForLocked(int p, int s) {
+if (primaryJob != null && primaryJob.p == p && primaryJob.s == s
+&& art != null && primaryJob.artId.equals(art.id)) return primaryJob;
+if (secondaryJob != null && secondaryJob.p == p && secondaryJob.s == s
+&& art != null && secondaryJob.artId.equals(art.id)) return secondaryJob;
+return null;
+}
+boolean isCurrentPos(AiJob job) {
+return inReader && art != null && job.artId.equals(art.id)
+&& job.p == para && job.s == sent;
+}
+
 void scheduleExplain() {
 rightManuallyScrolled = false;
 if (rightScroll != null) rightScroll.scrollTo(0, 0);
-if (!aiPanelOn) { setLoading(false); return; }
+if (!aiPanelOn) { cancelAllAi(); setLoading(false); return; }
 if (readerFullscreen) {
-// pure reading: never call the AI while the panel is hidden.
-// Cached text still loads so exiting fullscreen is instant when available.
+// Pure reading: never call the AI while the panel is hidden, prefetch
+// included. Cached text still loads so exiting fullscreen is instant.
 generation++;
-client.cancel();
+cancelAllAi();
 String cachedFs = cachedExplanation(para, sent);
 currentExplanation = cachedFs != null ? cachedFs : "";
 explanationDone = cachedFs != null;
@@ -946,116 +995,257 @@ renderTabs();
 return;
 }
 final int gen = ++generation;
-client.cancel();
+// Arriving on a sentence is a user action: clear the auto-retry guard so
+// a sentence that failed on both lanes gets a fresh attempt on return.
+synchronized (aiLock) {
+if (cacheKey(para, sent).equals(failedCurrentKey)) failedCurrentKey = "";
+}
 // Cache first, synchronously: returning to an explained sentence shows it
-// immediately, never a loading skeleton.
+// immediately, never a loading skeleton. A prefetched-in-flight sentence
+// shows its partial text instead.
 String cached = cachedExplanation(para, sent);
 if (cached != null) {
 currentExplanation = cached;
 explanationDone = true;
 setLoading(false);
-renderTabs();
-return;
-}
-currentExplanation = "";
+} else {
+AiJob running;
+synchronized (aiLock) { running = jobForLocked(para, sent); }
+currentExplanation = running != null ? running.partial : "";
 explanationDone = false;
 setLoading(true);
+}
 renderTabs();
-// Debounce: only explain the sentence the user settles on.
-ui.postDelayed(() -> { if (gen == generation && inReader) explainCurrent(gen, false);}, 350);
+// Debounce the window rebuild: flipping fast does not start or cancel
+// requests for every sentence passed; the settled position reconciles
+// both lanes (keeps in-window jobs, cancels the rest, fills free lanes).
+ui.postDelayed(() -> { if (gen == generation && inReader) refreshAiWindow(false); }, 350);
 }
 
 void regenerateExplain() {
 if (!aiPanelOn) { toast("AI 面板已关闭"); return; }
-if (Config.baseUrl.isEmpty()) { toast("还没配置 AI 地址"); return; }
+if (!Config.current().usable() && Config.secondary(prefs) == null) {
+toast("还没配置 AI 地址"); return;
+}
 rightManuallyScrolled = false;
 if (rightScroll != null) rightScroll.scrollTo(0, 0);
-final int gen = ++generation;
-client.cancel();
+generation++;
+synchronized (aiLock) {
+failedCurrentKey = "";
+prefetchAttempts.remove(cacheKey(para, sent));
+}
 currentExplanation = "";
 explanationDone = false;
 setLoading(true);
 renderTabs();
 toast("重新生成这一句…");
-explainCurrent(gen, true);
+refreshAiWindow(true);
 }
 
-void explainCurrent(final int gen, final boolean force) {
-final int p = para, s = sent;
-final String key = cacheKey(p, s);
-io.execute(() -> {
-String cached = force ? null : cachedExplanation(p, s);
-if (cached!= null) {
-ui.post(() -> { if (gen == generation) {
-currentExplanation = cached; explanationDone = true; setLoading(false); renderTabs();
-}});
-return;
+void refreshAiWindow(boolean forceCurrent) {
+synchronized (aiLock) {
+if (!inReader || !aiPanelOn || readerFullscreen || art == null) return;
+Config.Provider primary = Config.current();
+Config.Provider secondary = prefetchDepth > 0 ? Config.secondary(prefs) : null;
+if (secondary != null && secondary.sameAs(primary)) secondary = null;
+if (!primary.usable() && secondary != null && secondary.usable()) {
+primary = secondary; secondary = null;
 }
-String sample = samples.get(art.id + "|" + p + ":" + s);
-if (sample!= null && Config.baseUrl.isEmpty()) {
-ui.post(() -> { if (gen == generation) {
-currentExplanation = sample; explanationDone = true; setLoading(false); renderTabs();
-}});
-return;
-}
-if (Config.baseUrl.isEmpty()) {
-ui.post(() -> { if (gen == generation) {
+if (!primary.usable()) {
+cancelJobLocked(primaryJob); cancelJobLocked(secondaryJob);
+if (cachedExplanation(para, sent) == null) {
+String sample = samples.get(art.id + "|" + para + ":" + sent);
+currentExplanation = sample != null ? sample
+: "\u3010拆解\u3011\n还没配置 AI 地址。按遥控器菜单键打开设置，选本地 Ollama 或云模型。";
+explanationDone = sample != null;
 setLoading(false);
-currentExplanation = "\u3010拆解\u3011\n还没配置 AI 地址。按遥控器菜单键打开设置，选本地 Ollama 或云模型。";
 renderTabs();
-}});
+}
 return;
 }
-ui.post(() -> { if (gen == generation) setLoading(true);});
-Para paraObj = art.paras.get(p);
-client.explain(paraObj.text, paraObj.sentences.get(s), art.title, paraObj.section,
-new OllamaClient.Listener() {
-long lastUi = 0;
-public void onToken(String full) {
+if (forceCurrent) failedCurrentKey = "";
+// Desired work: current sentence first, then the next prefetchDepth
+// uncached sentences within a lookahead of 8 (cached ones are skipped).
+List<int[]> desired = new ArrayList<>();
+boolean currentCached = !forceCurrent && cachedExplanation(para, sent) != null;
+boolean currentFailed = !forceCurrent
+&& cacheKey(para, sent).equals(failedCurrentKey)
+&& System.currentTimeMillis() - failedCurrentAt < 60000;
+if (!currentCached && !currentFailed) desired.add(new int[]{para, sent, 1});
+if (prefetchDepth > 0) {
+int found = 0, p = para, s = sent;
+for (int step = 0; step < 8 && found < prefetchDepth; step++) {
+if (s + 1 < art.paras.get(p).sentences.size()) s++;
+else if (p + 1 < art.paras.size()) { p++; s = 0; }
+else break;
+if (cachedExplanation(p, s) != null) continue;
+Integer att = prefetchAttempts.get(cacheKey(p, s));
+if (att != null && att >= 2) continue;
+desired.add(new int[]{p, s, 0});
+found++;
+}
+}
+// Cancel in-flight jobs that fell out of the window, belong to another
+// article, run on a stale provider config, or are being regenerated.
+AiJob[] lanes = {primaryJob, secondaryJob};
+for (AiJob job : lanes) {
+if (job == null) continue;
+boolean keep = false;
+for (int[] d : desired) {
+if (job.artId.equals(art.id) && job.p == d[0] && job.s == d[1]) keep = true;
+}
+Config.Provider laneProvider = job.primaryLane ? primary : secondary;
+if (laneProvider == null || !job.provider.sameAs(laneProvider)) keep = false;
+if (forceCurrent && job.artId.equals(art.id) && job.p == para && job.s == sent) keep = false;
+if (!keep) cancelJobLocked(job);
+else job.current = (job.p == para && job.s == sent);
+}
 long now = System.currentTimeMillis();
-if (now - lastUi < 120) return;
-lastUi = now;
-ui.post(() -> { if (gen == generation) {
+// Current sentence first, on the primary lane: preempt its prefetch job
+// if needed. Only if the primary lane is down does the secondary take it.
+for (int[] d : desired) {
+if (d[2] != 1 || jobForLocked(d[0], d[1]) != null) continue;
+if (now >= primaryDownUntil) {
+if (primaryJob != null) cancelJobLocked(primaryJob);
+startJobLocked(d, primary, true, false);
+} else if (secondary != null && now >= secondaryDownUntil) {
+if (secondaryJob != null) cancelJobLocked(secondaryJob);
+startJobLocked(d, secondary, false, true);
+}
+}
+// Prefetch targets in order, secondary lane first so the primary stays
+// free for the current sentence; after that, whichever lane frees first
+// picks up the next target on its completion refresh.
+for (int[] d : desired) {
+if (d[2] != 0 || jobForLocked(d[0], d[1]) != null) continue;
+if (secondary != null && secondaryJob == null && now >= secondaryDownUntil) {
+startJobLocked(d, secondary, false, false);
+} else if (primaryJob == null && now >= primaryDownUntil) {
+startJobLocked(d, primary, true, false);
+}
+}
+// Desired work left unassigned only because a lane is cooling down:
+// wake up when it recovers, in case the user is still sitting here.
+boolean unassigned = false;
+for (int[] d : desired) if (jobForLocked(d[0], d[1]) == null) unassigned = true;
+if (unassigned && !aiRetryScheduled) {
+long wake = Long.MAX_VALUE;
+if (primaryJob == null && primaryDownUntil > now) wake = Math.min(wake, primaryDownUntil);
+if (secondary != null && secondaryJob == null && secondaryDownUntil > now) {
+wake = Math.min(wake, secondaryDownUntil);
+}
+if (wake != Long.MAX_VALUE) {
+aiRetryScheduled = true;
+long delay = Math.max(1000, Math.min(65000, wake - now + 200));
+ui.postDelayed(() -> {
+synchronized (aiLock) { aiRetryScheduled = false; }
+refreshAiWindow(false);
+}, delay);
+}
+}
+}
+}
+
+void startJobLocked(int[] d, Config.Provider provider, boolean primaryLane, boolean failoverTried) {
+AiJob job = new AiJob();
+job.artId = art.id; job.p = d[0]; job.s = d[1]; job.key = cacheKey(d[0], d[1]);
+job.current = d[2] == 1; job.primaryLane = primaryLane;
+job.provider = provider; job.failoverTried = failoverTried;
+job.client = new OllamaClient(provider);
+if (primaryLane) primaryJob = job; else secondaryJob = job;
+Para paraObj = art.paras.get(job.p);
+String pText = paraObj.text, sentence = paraObj.sentences.get(job.s);
+String title = art.title, section = paraObj.section;
+aiExec.execute(() -> runJob(job, pText, sentence, title, section));
+}
+
+void runJob(AiJob job, String pText, String sentence, String title, String section) {
+job.client.explain(pText, sentence, title, section, new OllamaClient.Listener() {
+public void onToken(String full) {
+job.partial = full;
+long now = System.currentTimeMillis();
+if (now - job.lastUi < 120) return;
+job.lastUi = now;
+ui.post(() -> {
+if (isCurrentPos(job) && !readerFullscreen) {
 currentExplanation = full; renderTabs();
-}});
+}
+});
 }
 public void onDone(String full) {
-if (!full.trim().isEmpty()) cache.put(key, full);
-ui.post(() -> { if (gen == generation) {
-currentExplanation = full; explanationDone = true; setLoading(false);
-renderTabs();
-}});
-prefetchNext(p, s);
+if (full == null || full.trim().isEmpty()) {
+handleJobError(job, "AI 返回空内容（" + job.provider.name + "）");
+return;
 }
-public void onError(String message) {
-ui.post(() -> { if (gen == generation) {
-setLoading(false); toast(message);
-if (sample!= null) { currentExplanation = sample; renderTabs();}
-}});
+cache.put(job.key, full);
+synchronized (aiLock) {
+if (primaryJob == job) primaryJob = null;
+if (secondaryJob == job) secondaryJob = null;
+prefetchAttempts.remove(job.key);
+if (job.key.equals(failedCurrentKey)) failedCurrentKey = "";
 }
-});
+ui.post(() -> {
+if (isCurrentPos(job) && !readerFullscreen) {
+currentExplanation = full; explanationDone = true;
+setLoading(false); renderTabs();
+}
+refreshAiWindow(false);
 });
 }
-
-void prefetchNext(int p, int s) {
-int np = p, ns = s + 1;
-if (ns >= art.paras.get(np).sentences.size()) { np++; ns = 0;}
-if (np >= art.paras.size() || Config.baseUrl.isEmpty()) return;
-final int fp = np, fs = ns;
-final String key = cacheKey(fp, fs);
-io.execute(() -> {
-if (cachedExplanation(fp, fs) != null) return;
-Para paraObj = art.paras.get(fp);
-new OllamaClient().explain(paraObj.text, paraObj.sentences.get(fs), art.title, paraObj.section,
-new OllamaClient.Listener() {
-public void onToken(String full) {}
-public void onDone(String full) { if (!full.trim().isEmpty()) cache.put(key, full);}
-public void onError(String message) {}
-});
+public void onError(String message) { handleJobError(job, message); }
 });
 }
 
-
+void handleJobError(AiJob job, String message) {
+boolean failover = false;
+synchronized (aiLock) {
+if (primaryJob == job) primaryJob = null;
+if (secondaryJob == job) secondaryJob = null;
+if (job.cancelled) return;
+// Cool the failing lane down: rate limits and bad keys longer than a
+// plain connect failure (e.g. the Mac being asleep).
+long now = System.currentTimeMillis();
+long down = message.contains("429") ? 60000
+: (message.contains("401") || message.contains("403")) ? 120000 : 20000;
+if (job.primaryLane) primaryDownUntil = now + down;
+else secondaryDownUntil = now + down;
+if (!job.current) {
+Integer att = prefetchAttempts.get(job.key);
+prefetchAttempts.put(job.key, att == null ? 1 : att + 1);
+} else if (!job.failoverTried && inReader && art != null
+&& job.artId.equals(art.id) && job.p == para && job.s == sent) {
+// Current sentence: try the other lane once before showing an error.
+Config.Provider primary = Config.current();
+Config.Provider secondary = prefetchDepth > 0 ? Config.secondary(prefs) : null;
+if (secondary != null && secondary.sameAs(primary)) secondary = null;
+Config.Provider other = job.primaryLane ? secondary : primary;
+boolean otherPrimary = !job.primaryLane;
+AiJob otherJob = otherPrimary ? primaryJob : secondaryJob;
+if (other != null && other.usable() && !other.sameAs(job.provider)
+&& (otherJob == null || !otherJob.current)) {
+if (otherJob != null) cancelJobLocked(otherJob);
+startJobLocked(new int[]{job.p, job.s, 1}, other, otherPrimary, true);
+failover = true;
+}
+}
+if (job.current && !failover) {
+failedCurrentKey = job.key;
+failedCurrentAt = System.currentTimeMillis();
+}
+}
+final boolean didFailover = failover;
+ui.post(() -> {
+if (job.current && !didFailover && isCurrentPos(job) && !readerFullscreen) {
+setLoading(false);
+toast(message);
+String sample = samples.get(job.artId + "|" + job.p + ":" + job.s);
+if (sample != null) {
+currentExplanation = sample; explanationDone = true; renderTabs();
+}
+}
+refreshAiWindow(false);
+});
+}
 
 // ---------- NAS (WebDAV) + EPUB ----------
 java.net.HttpURLConnection openNas(String url) throws Exception {
@@ -1279,7 +1469,7 @@ ui.post(() -> toast("打开失败：" + e.getMessage()));
 }
 
 // ---------- settings ----------
-static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "分屏比例", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
+static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "主题", "行距", "分屏比例", "双路预取", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
 
 String settingValue(int row) {
 switch (row) {
@@ -1295,11 +1485,12 @@ case 7: return "‹ " + fontSize + " ›";
 case 8: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
 case 9: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
 case 10: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
-case 11: return nasHost;
-case 12: return nasPath;
-case 13: return nasUser.isEmpty() ? "（未填）" : nasUser;
-case 14: return nasPass.isEmpty() ? "（未填）" : "••••••••";
-case 15: return "OK 扫描";
+case 11: return "‹ " + (prefetchDepth == 0 ? "关" : "开 · 后" + prefetchDepth + "句") + " ›";
+case 12: return nasHost;
+case 13: return nasPath;
+case 14: return nasUser.isEmpty() ? "（未填）" : nasUser;
+case 15: return nasPass.isEmpty() ? "（未填）" : "••••••••";
+case 16: return "OK 扫描";
 default: return "OK 保存";
 }
 }
@@ -1325,7 +1516,7 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 settingsRows.removeAllViews();
 for (int i = 0; i < SETTING_LABELS.length; i++) {
-if (i == 0 || i == 6 || i == 11) {
+if (i == 0 || i == 6 || i == 12) {
 TextView group = tv(i == 0 ? "AI Provider" : i == 6 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
 group.setTypeface(Typeface.DEFAULT_BOLD);
 group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
@@ -1354,7 +1545,7 @@ row.addView(value, vlp);
 settingsRows.addView(row);
 }
 settingsScroll.post(() -> {
-int childIdx = settingsFocus + (settingsFocus >= 11 ? 3 : settingsFocus >= 6 ? 2 : 1);
+int childIdx = settingsFocus + (settingsFocus >= 12 ? 3 : settingsFocus >= 6 ? 2 : 1);
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
 int y = row.getTop() - dp(120);
@@ -1369,10 +1560,10 @@ input.setSingleLine(true);
 input.setTextSize(20);
 if (row == 2) input.setText(Config.baseUrl);
 else if (row == 3) input.setText(Config.model);
-else if (row == 11) input.setText(nasHost);
-else if (row == 12) input.setText(nasPath);
-else if (row == 13) input.setText(nasUser);
-else if (row == 14) {
+else if (row == 12) input.setText(nasHost);
+else if (row == 13) input.setText(nasPath);
+else if (row == 14) input.setText(nasUser);
+else if (row == 15) {
 input.setText(nasPass);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -1390,10 +1581,10 @@ String v = input.getText().toString().trim();
 if (row == 2) Config.baseUrl = v;
 else if (row == 3) Config.model = v;
 else if (row == 4) Config.apiKey = v;
-else if (row == 11) nasHost = v;
-else if (row == 12) nasPath = v;
-else if (row == 13) nasUser = v;
-else if (row == 14) nasPass = v;
+else if (row == 12) nasHost = v;
+else if (row == 13) nasPath = v;
+else if (row == 14) nasUser = v;
+else if (row == 15) nasPass = v;
 saveNasPrefs();
 renderSettings();
 })
@@ -1425,7 +1616,7 @@ saveReadingPrefs();
 if (!aiPanelOn) { focusRight = false; if (aiFullscreen) { aiFullscreen = false; if (leftPane != null) leftPane.setVisibility(View.VISIBLE); if (dividerView != null) dividerView.setVisibility(View.VISIBLE); if (rightPane != null) rightPane.setPadding(dp(28), dp(10), 0, 0); } }
 if (rightPane != null) rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 renderFocus();
-if (!aiPanelOn) client.cancel();
+if (!aiPanelOn) cancelAllAi();
 renderSettings();
 } else if (settingsFocus == 7) {
 fontSize = Math.max(19, Math.min(34, fontSize + d * 2));
@@ -1454,14 +1645,29 @@ leftPane.requestLayout();
 rightPane.requestLayout();
 }
 renderSettings();
+} else if (settingsFocus == 11) {
+int[] depths = {0, 2, 4, 6};
+int idx = 0;
+for (int i = 0; i < depths.length; i++) if (depths[i] == prefetchDepth) idx = i;
+prefetchDepth = depths[(idx + d + depths.length) % depths.length];
+saveReadingPrefs();
+if (prefetchDepth == 0) {
+synchronized (aiLock) {
+if (primaryJob != null && !primaryJob.current) cancelJobLocked(primaryJob);
+if (secondaryJob != null && !secondaryJob.current) cancelJobLocked(secondaryJob);
+}
+} else if (inReader) {
+refreshAiWindow(false);
+}
+renderSettings();
 }
 return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 10)) {
+if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 11)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 11 && settingsFocus <= 14)) {
+} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 12 && settingsFocus <= 15)) {
 editSettingField(settingsFocus);
 } else if (settingsFocus == 5) {
 toast("正在测试连接…");
@@ -1469,10 +1675,10 @@ io.execute(() -> {
 String result = OllamaClient.testConnection();
 ui.post(() -> toast(result));
 });
-} else if (settingsFocus == 15) {
+} else if (settingsFocus == 16) {
 saveNasPrefs();
 scanNas(true);
-} else if (settingsFocus == 16) {
+} else if (settingsFocus == 17) {
 closeSettings(true);
 }
 return true;
@@ -1687,7 +1893,7 @@ case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
 if (aiFullscreen) { toggleAiFullscreen(); return true; }
 if (readerFullscreen) { toggleReaderFullscreen(); return true; }
-generation++; client.cancel(); renderShelf(); return true;
+generation++; cancelAllAi(); renderShelf(); return true;
 case KeyEvent.KEYCODE_M:
 toggleMark(); return true;
 }
@@ -1779,7 +1985,7 @@ renderFocus();
 
 void toggleReaderFullscreen() {
 readerFullscreen = !readerFullscreen;
-if (readerFullscreen) { generation++; client.cancel(); setLoading(false); }
+if (readerFullscreen) { generation++; cancelAllAi(); setLoading(false); }
 rightPane.setVisibility(readerFullscreen ? View.GONE : (aiPanelOn ? View.VISIBLE : View.GONE));
 dividerView.setVisibility(readerFullscreen ? View.GONE : View.VISIBLE);
 if (readerFullscreen) {

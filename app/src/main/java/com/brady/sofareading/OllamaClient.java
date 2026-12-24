@@ -23,6 +23,10 @@ void onError(String message);
 
 private volatile HttpURLConnection active;
 private volatile boolean cancelled;
+final Config.Provider provider;
+
+public OllamaClient() { this(Config.current()); }
+public OllamaClient(Config.Provider provider) { this.provider = provider; }
 
 public void cancel() {
 cancelled = true;
@@ -52,22 +56,24 @@ return "文章：" + articleTitle + (section == null || section.isEmpty()? "": "
 + "\n请按标记格式讲解当前句。";
 }
 
-/** Blocking; call from a background thread. Dispatches by Config.type. */
+/** Blocking; call from a background thread. One instance per request, so
+*  dual-lane prefetch can run two providers concurrently and cancel each
+*  independently. cancel() before explain() also takes effect. */
 public void explain(String paragraph, String sentence, String title, String section, Listener listener) {
-cancelled = false;
-if (Config.baseUrl == null || Config.baseUrl.isEmpty()) {
+if (cancelled) return;
+if (provider.baseUrl.isEmpty()) {
 listener.onError("还没配置 AI 地址，按菜单键打开设置");
 return;
 }
-if (Config.model == null || Config.model.isEmpty()) {
+if (provider.model.isEmpty()) {
 listener.onError("还没配置模型名，按菜单键打开设置");
 return;
 }
 try {
-if (Config.isOllama()) explainOllama(paragraph, sentence, title, section, listener);
+if (provider.isOllama()) explainOllama(paragraph, sentence, title, section, listener);
 else explainOpenAi(paragraph, sentence, title, section, listener);
 } catch (Exception e) {
-if (!cancelled) listener.onError("连不上 AI（" + Config.providerName + "）：" + e.getMessage());
+if (!cancelled) listener.onError("连不上 AI（" + provider.name + "）：" + e.getMessage());
 } finally {
 active = null;
 }
@@ -82,7 +88,7 @@ return msgs;
 }
 
 private HttpURLConnection post(String path, JSONObject body, boolean auth) throws Exception {
-URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
+URL url = new URL(provider.baseUrl.replaceAll("/+$", "") + path);
 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
 active = conn;
 conn.setRequestMethod("POST");
@@ -90,10 +96,11 @@ conn.setConnectTimeout(8000);
 conn.setReadTimeout(120000);
 conn.setDoOutput(true);
 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-conn.setRequestProperty("User-Agent", "SofaReading/0.4.2 (Android TV)");
-if (auth && Config.apiKey != null && !Config.apiKey.isEmpty()) {
-conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
+conn.setRequestProperty("User-Agent", "SofaReading/0.9.0 (Android TV)");
+if (auth && !provider.apiKey.isEmpty()) {
+conn.setRequestProperty("Authorization", "Bearer " + provider.apiKey);
 }
+if (cancelled) { conn.disconnect(); throw new java.io.IOException("cancelled"); }
 byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
 try (OutputStream os = conn.getOutputStream()) { os.write(payload); }
 return conn;
@@ -112,7 +119,7 @@ return sb.toString();
 private void explainOllama(String paragraph, String sentence, String title, String section,
 Listener listener) throws Exception {
 JSONObject body = new JSONObject();
-body.put("model", Config.model);
+body.put("model", provider.model);
 body.put("stream", true);
 body.put("think", false);
 body.put("keep_alive", Config.KEEP_ALIVE);
@@ -124,7 +131,7 @@ body.put("options", options);
 HttpURLConnection conn = post("/api/chat", body, false);
 int code = conn.getResponseCode();
 if (code != 200) {
-listener.onError("Ollama 返回 HTTP " + code + "（模型 " + Config.model + " 是否已下载？）");
+if (!cancelled) listener.onError("Ollama 返回 HTTP " + code + "（模型 " + provider.model + " 是否已下载？）");
 return;
 }
 StringBuilder full = new StringBuilder();
@@ -151,11 +158,11 @@ if (!cancelled) listener.onDone(full.toString());
 private void explainOpenAi(String paragraph, String sentence, String title, String section,
 Listener listener) throws Exception {
 JSONObject body = new JSONObject();
-body.put("model", Config.model);
+body.put("model", provider.model);
 body.put("stream", true);
 body.put("temperature", 0.4);
 body.put("max_tokens", 2000);
-if (Config.baseUrl != null && Config.baseUrl.contains("megaseek.dev")) {
+if (provider.baseUrl.contains("megaseek.dev")) {
 // MegaSeek's deepseek-v4.1-flash thinks by default but hides it (no
 // reasoning_content streamed, yet reasoning_tokens are billed and delay
 // the first token). Verified 2026-12-24: reasoning_effort=none brings
@@ -168,7 +175,7 @@ body.put("messages", messages(paragraph, sentence, title, section));
 HttpURLConnection conn = post("/chat/completions", body, true);
 int code = conn.getResponseCode();
 if (code != 200) {
-listener.onError(Config.providerName + " 返回 HTTP " + code + "：" + errorBody(conn));
+if (!cancelled) listener.onError(provider.name + " 返回 HTTP " + code + "：" + errorBody(conn));
 return;
 }
 StringBuilder full = new StringBuilder();
@@ -203,7 +210,7 @@ URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
 conn.setConnectTimeout(8000);
 conn.setReadTimeout(15000);
-conn.setRequestProperty("User-Agent", "SofaReading/0.4.2 (Android TV)");
+conn.setRequestProperty("User-Agent", "SofaReading/0.9.0 (Android TV)");
 if (!Config.isOllama() && Config.apiKey != null && !Config.apiKey.isEmpty()) {
 conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
 }

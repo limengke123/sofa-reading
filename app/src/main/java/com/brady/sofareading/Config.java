@@ -63,4 +63,56 @@ public final class Config {
         model = p[3];
         apiKey = prefs.getString("ai_key_" + providerName, "");
     }
+
+    /** Immutable snapshot of one provider's settings, safe to hand to a
+     *  background request while the user edits the live Config. */
+    public static final class Provider {
+        public final String name, type, baseUrl, model, apiKey;
+
+        Provider(String name, String type, String baseUrl, String model, String apiKey) {
+            this.name = name == null ? "" : name;
+            this.type = type == null ? TYPE_OPENAI : type;
+            this.baseUrl = baseUrl == null ? "" : baseUrl;
+            this.model = model == null ? "" : model;
+            this.apiKey = apiKey == null ? "" : apiKey;
+        }
+
+        public boolean isOllama() { return TYPE_OLLAMA.equals(type); }
+        public boolean usable() { return !baseUrl.isEmpty() && !model.isEmpty(); }
+        public boolean sameAs(Provider o) {
+            return o != null && name.equals(o.name) && type.equals(o.type)
+                    && baseUrl.equals(o.baseUrl) && model.equals(o.model)
+                    && apiKey.equals(o.apiKey);
+        }
+    }
+
+    public static Provider current() {
+        return new Provider(providerName, type, baseUrl, model, apiKey);
+    }
+
+    public static Provider presetProvider(int idx, SharedPreferences prefs) {
+        String[] p = PRESETS[idx];
+        return new Provider(p[0], p[1], p[2], p[3],
+                prefs.getString("ai_key_" + p[0], ""));
+    }
+
+    /**
+     * The other lane for dual-lane prefetch: if the primary is local, the
+     * secondary is the first cloud preset with a stored key (MegaSeek first,
+     * it is free); if the primary is cloud, the secondary is local Ollama.
+     * Returns null when no cloud key has been entered yet.
+     */
+    public static Provider secondary(SharedPreferences prefs) {
+        Provider cur = current();
+        boolean curLocal = cur.isOllama()
+                || cur.baseUrl.contains("127.0.0.1")
+                || cur.baseUrl.contains("localhost")
+                || cur.baseUrl.contains(":11434");
+        if (!curLocal) return presetProvider(0, prefs);
+        for (int i = 1; i <= 5; i++) {
+            Provider p = presetProvider(i, prefs);
+            if (!p.apiKey.isEmpty()) return p;
+        }
+        return null;
+    }
 }
