@@ -155,6 +155,15 @@ body.put("model", Config.model);
 body.put("stream", true);
 body.put("temperature", 0.4);
 body.put("max_tokens", 2000);
+if (Config.baseUrl != null && Config.baseUrl.contains("megaseek.dev")) {
+// MegaSeek's deepseek-v4.1-flash thinks by default but hides it (no
+// reasoning_content streamed, yet reasoning_tokens are billed and delay
+// the first token). Verified 2026-12-24: reasoning_effort=none brings
+// reasoning_tokens to 0; thinking:{type:disabled} is accepted but ignored.
+// Scoped to MegaSeek only: other OpenAI-compatible providers may reject
+// or reinterpret this value.
+body.put("reasoning_effort", "none");
+}
 body.put("messages", messages(paragraph, sentence, title, section));
 HttpURLConnection conn = post("/chat/completions", body, true);
 int code = conn.getResponseCode();
