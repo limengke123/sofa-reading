@@ -973,7 +973,11 @@ if (art != null && p >= 0 && p < art.paras.size()
 && s >= 0 && s < art.paras.get(p).sentences.size()) {
 text = art.paras.get(p).sentences.get(s);
 }
-return art.id + "|" + p + ":" + s + "|v6-" + effectiveLang()
+// English prompt changed in v0.12.8 (dropped the work-meeting framing);
+// v7 keeps old work-flavored cached explanations from being served.
+// Other languages keep v6 and their existing cache.
+String version = "en".equals(effectiveLang()) ? "v7" : "v6";
+return art.id + "|" + p + ":" + s + "|" + version + "-" + effectiveLang()
 + "|" + text.length() + "-" + Integer.toHexString(text.hashCode());
 }
 boolean splitStableAt(int p) {
@@ -983,8 +987,9 @@ String cachedExplanation(int p, int s) {
 String hit = cache.get(cacheKey(p, s));
 if (hit != null) return hit;
 // Legacy index-only keys are only trustworthy when dash-chunking did
-// not change this paragraph's sentence count.
-if (!splitStableAt(p)) return null;
+// not change this paragraph's sentence count. English legacy entries
+// also carry the old work-framed prompt, so never migrate them.
+if (!splitStableAt(p) || "en".equals(effectiveLang())) return null;
 String legacy = cache.get(art.id + "|" + p + ":" + s + "|v5-" + effectiveLang());
 if (legacy == null && "en".equals(effectiveLang())) {
 // Migrate pre-multilingual English cache (v4 and older per-model keys).
