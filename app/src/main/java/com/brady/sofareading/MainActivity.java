@@ -252,6 +252,8 @@ final List<String> tocNames = new ArrayList<>();
 final List<Integer> tocParas = new ArrayList<>();
 boolean settingsOpen = false;
 boolean settingsInPool = false;
+boolean settingsInStats = false;
+List<CacheDb.Stat> settingsStats = new ArrayList<>();
 String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass = "";
 String nasStatus = "";
 boolean rightManuallyScrolled = false;
@@ -279,6 +281,7 @@ int focusIdx = 0, para = 0, sent = 0, tab = 0;
 Article art;
 String currentExplanation = "";
 boolean explanationDone = false;
+String currentSourceLabel = ""; // who generated currentExplanation, for the AI header
 int generation = 0;
 long okDownAt = 0;
 boolean okDownInReader = false;
@@ -517,6 +520,8 @@ View tabSpacer = new View(this);
 tabs.addView(tabSpacer, lp(0, 1, 1));
 poolStatus = tv("", 13, DIM);
 poolStatus.setSingleLine(true);
+poolStatus.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+poolStatus.setMaxWidth(dp(300));
 tabs.addView(poolStatus);
 right.addView(tabs);
 loadingView = new LoadingView(this);
@@ -899,8 +904,7 @@ if (target.paras.isEmpty()) { toast("这本书还没下载"); return; }
 cancelAllAi();
 synchronized (aiLock) { prefetchAttempts.clear(); failedCurrentKey = ""; }
 art = target;
-currentExplanation = "";
-explanationDone = false;
+setCurrentExplanation("", false, "");
 if (rightScroll != null) rightScroll.scrollTo(0, 0);
 para = Math.min(prefs.getInt(art.id + ":para", 0), art.paras.size() - 1);
 sent = Math.min(prefs.getInt(art.id + ":sent", 0), art.paras.get(para).sentences.size() - 1);
@@ -983,21 +987,42 @@ return art.id + "|" + p + ":" + s + "|" + version + "-" + effectiveLang()
 boolean splitStableAt(int p) {
 return art != null && p >= 0 && p < art.paras.size() && art.paras.get(p).splitStable;
 }
-String cachedExplanation(int p, int s) {
-String hit = cache.get(cacheKey(p, s));
+CacheDb.Entry cachedEntry(int p, int s) {
+CacheDb.Entry hit = cache.getEntry(cacheKey(p, s));
 if (hit != null) return hit;
 // Legacy index-only keys are only trustworthy when dash-chunking did
 // not change this paragraph's sentence count. English legacy entries
 // also carry the old work-framed prompt, so never migrate them.
 if (!splitStableAt(p) || "en".equals(effectiveLang())) return null;
 String legacy = cache.get(art.id + "|" + p + ":" + s + "|v5-" + effectiveLang());
-if (legacy == null && "en".equals(effectiveLang())) {
-// Migrate pre-multilingual English cache (v4 and older per-model keys).
-legacy = cache.get(art.id + "|" + p + ":" + s + "|v4");
-if (legacy == null) legacy = cache.getByPrefix(art.id + "|" + p + ":" + s + "|");
+if (legacy != null) {
+cache.put(cacheKey(p, s), legacy);
+return cache.getEntry(cacheKey(p, s));
 }
-if (legacy != null) cache.put(cacheKey(p, s), legacy);
-return legacy;
+return null;
+}
+String cachedExplanation(int p, int s) {
+CacheDb.Entry e = cachedEntry(p, s);
+return e == null ? null : e.body;
+}
+/** "deepseek-v4.1-flash 生成 · 8.2s" for the AI header; old cache entries
+ *  without provenance say so instead of guessing a model. */
+String sourceLabel(String provider, String model, long durMs) {
+String who = model != null && !model.isEmpty() ? model
+: provider != null && !provider.isEmpty()
+? provider.replace("（免费）", "").replace(" (Mac)", "") : "";
+if (who.isEmpty()) return "旧缓存 · 来源未知";
+String label = who + " 生成";
+if (durMs > 0) label += " · " + String.format(Locale.US, "%.1fs", durMs / 1000f);
+return label;
+}
+String entrySourceLabel(CacheDb.Entry e) {
+return e == null ? "" : sourceLabel(e.provider, e.model, e.durMs);
+}
+void setCurrentExplanation(String body, boolean done, String sourceLabel) {
+currentExplanation = body == null ? "" : body;
+explanationDone = done;
+currentSourceLabel = sourceLabel == null ? "" : sourceLabel;
 }
 String sampleExplanation(int p, int s) {
 if (!splitStableAt(p)) return null;
@@ -1331,7 +1356,9 @@ if (isCurrentPos(job)) cur = job;
 else if (art != null && job.artId.equals(art.id)) prefetchRunning++;
 }
 if (cur != null) {
-text = cur.provider.shortName() + " 生成中";
+text = cur.provider.model + " 生成中";
+} else if (explanationDone && !currentSourceLabel.isEmpty()) {
+text = currentSourceLabel;
 } else if (inReader && aiPanelOn && !readerFullscreen && art != null
 && cachedExplanation(para, sent) == null) {
 text = aiJobs.isEmpty() ? "排队中" : "排队中 · " + aiJobs.size() + " 个模型忙";
@@ -1352,9 +1379,9 @@ if (readerFullscreen) {
 // included. Cached text still loads so exiting fullscreen is instant.
 generation++;
 cancelAllAi();
-String cachedFs = cachedExplanation(para, sent);
-currentExplanation = cachedFs != null ? cachedFs : "";
-explanationDone = cachedFs != null;
+CacheDb.Entry cachedFs = cachedEntry(para, sent);
+setCurrentExplanation(cachedFs != null ? cachedFs.body : "",
+cachedFs != null, entrySourceLabel(cachedFs));
 setLoading(false);
 renderTabs();
 return;
@@ -1369,16 +1396,15 @@ currentFailures.remove(cacheKey(para, sent));
 // Cache first, synchronously: returning to an explained sentence shows it
 // immediately, never a loading skeleton. An in-flight sentence shows its
 // partial text instead.
-String cached = cachedExplanation(para, sent);
+CacheDb.Entry cached = cachedEntry(para, sent);
 if (cached != null) {
-currentExplanation = cached;
-explanationDone = true;
+setCurrentExplanation(cached.body, true, entrySourceLabel(cached));
 setLoading(false);
 } else {
 AiJob running;
 synchronized (aiLock) { running = jobForLocked(para, sent); }
-currentExplanation = running != null ? running.partial : "";
-explanationDone = false;
+setCurrentExplanation(running != null ? running.partial : "", false,
+running != null ? sourceLabel(running.provider.name, running.provider.model, 0) : "");
 setLoading(true);
 }
 renderTabs();
@@ -1402,8 +1428,7 @@ failedCurrentKey = "";
 prefetchAttempts.remove(cacheKey(para, sent));
 currentFailures.remove(cacheKey(para, sent));
 }
-currentExplanation = "";
-explanationDone = false;
+setCurrentExplanation("", false, "");
 setLoading(true);
 renderTabs();
 toast("重新生成这一句…");
@@ -1418,9 +1443,9 @@ if (pool.isEmpty()) {
 for (AiJob job : new ArrayList<>(aiJobs)) cancelJobLocked(job);
 if (cachedExplanation(para, sent) == null) {
 String sample = sampleExplanation(para, sent);
-currentExplanation = sample != null ? sample
-: "\u3010拆解\u3011\n模型池里没有可用模型。按遥控器菜单键打开设置，勾选模型并填好 Key。";
-explanationDone = sample != null;
+setCurrentExplanation(sample != null ? sample
+: "\u3010拆解\u3011\n模型池里没有可用模型。按遥控器菜单键打开设置，勾选模型并填好 Key。",
+sample != null, sample != null ? "内置示例" : "");
 setLoading(false);
 renderTabs();
 }
@@ -1535,7 +1560,9 @@ if (now - job.lastUi < 120) return;
 job.lastUi = now;
 ui.post(() -> {
 if (isCurrentPos(job) && !readerFullscreen) {
-currentExplanation = full; renderTabs();
+setCurrentExplanation(full, false,
+sourceLabel(job.provider.name, job.provider.model, 0));
+renderTabs();
 }
 });
 }
@@ -1544,20 +1571,23 @@ if (full == null || full.trim().isEmpty()) {
 handleJobError(job, "AI 返回空内容（" + job.provider.name + "）");
 return;
 }
-cache.put(job.key, full);
+long dur = System.currentTimeMillis() - job.startedAt;
+cache.put(job.key, full, job.provider.name, job.provider.model, dur);
+cache.recordEvent(job.provider.name, job.provider.model, true, dur,
+full.length(), job.artId, job.lang, job.current);
 synchronized (aiLock) {
 aiJobs.remove(job);
 prefetchAttempts.remove(job.key);
 currentFailures.remove(job.key);
 if (job.key.equals(failedCurrentKey)) failedCurrentKey = "";
-long dur = System.currentTimeMillis() - job.startedAt;
 Long avg = providerAvgMs.get(job.provider.name);
 providerAvgMs.put(job.provider.name,
 avg == null ? dur : Math.round(avg * 0.6 + dur * 0.4));
 }
 ui.post(() -> {
 if (isCurrentPos(job) && !readerFullscreen) {
-currentExplanation = full; explanationDone = true;
+setCurrentExplanation(full, true,
+sourceLabel(job.provider.name, job.provider.model, dur));
 setLoading(false); renderTabs();
 }
 refreshAiWindow(false);
@@ -1572,6 +1602,9 @@ boolean finalFailure = false;
 synchronized (aiLock) {
 aiJobs.remove(job);
 if (job.cancelled) return;
+cache.recordEvent(job.provider.name, job.provider.model, false,
+System.currentTimeMillis() - job.startedAt, 0,
+job.artId, job.lang, job.current);
 // Cool the failing model down: rate limits and bad keys longer than a
 // plain connect failure (e.g. the Mac being asleep). The task returns
 // to the queue and another free model picks it up on refresh.
@@ -1603,7 +1636,7 @@ setLoading(false);
 toast(message);
 String sample = art != null && art.id.equals(job.artId) ? sampleExplanation(job.p, job.s) : null;
 if (sample != null) {
-currentExplanation = sample; explanationDone = true; renderTabs();
+setCurrentExplanation(sample, true, "内置示例"); renderTabs();
 }
 }
 refreshAiWindow(false);
@@ -2070,7 +2103,7 @@ toast("打开失败：" + e.getMessage());
 static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 "编辑条目", "接口类型", "Base URL", "模型", "API Key", "测试连接",
 "AI 右侧面板", "原文字号", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
-"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭", "AI 字号"};
+"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭", "AI 字号", "生成统计"};
 
 // Settings is two pages: the main page collapses the whole model pool
 // into one entry row; the pool page holds every preset toggle plus the
@@ -2078,11 +2111,17 @@ static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 static final int ROW_POOL_ENTRY = -1;
 static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY,
 13, 14, 27, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
-static final int[] SETTINGS_POOL_ROWS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+static final int[] SETTINGS_POOL_ROWS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 28};
 int[] settingsPageRows() {
 return settingsInPool ? SETTINGS_POOL_ROWS : SETTINGS_MAIN_ROWS;
 }
 void moveSettingsFocus(int delta) {
+if (settingsInStats) {
+int n = Math.max(1, settingsStats.size());
+settingsFocus = Math.max(0, Math.min(n - 1, settingsFocus + delta));
+renderSettings();
+return;
+}
 int[] rows = settingsPageRows();
 int idx = 0;
 for (int i = 0; i < rows.length; i++) if (rows[i] == settingsFocus) idx = i;
@@ -2092,6 +2131,7 @@ renderSettings();
 }
 void enterPoolSettings() {
 settingsInPool = true;
+settingsInStats = false;
 settingsFocus = SETTINGS_POOL_ROWS[0];
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
 renderSettings();
@@ -2099,8 +2139,21 @@ renderSettings();
 void exitPoolSettings() {
 Config.save(prefs);
 settingsInPool = false;
+settingsInStats = false;
 settingsFocus = ROW_POOL_ENTRY;
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+void enterStatsSettings() {
+settingsInStats = true;
+settingsStats = cache.generationStats();
+settingsFocus = 0;
+if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+void exitStatsSettings() {
+settingsInStats = false;
+settingsFocus = 28;
 renderSettings();
 }
 String poolSummaryValue() {
@@ -2159,6 +2212,10 @@ case 22: return nasPath;
 case 23: return nasUser.isEmpty() ? "（未填）" : nasUser;
 case 24: return nasPass.isEmpty() ? "（未填）" : "••••••••";
 case 25: return "OK 扫描";
+case 28: {
+int total = cache.generationOkTotal();
+return total == 0 ? "暂无记录 ›" : "共 " + total + " 次 ›";
+}
 default: return "OK 保存";
 }
 }
@@ -2176,6 +2233,7 @@ return "auto".equals(langMode) ? "自动识别" : OllamaClient.langName(langMode
 void openSettings() {
 settingsOpen = true;
 settingsInPool = false;
+settingsInStats = false;
 settingsFocus = ROW_POOL_ENTRY;
 settingsView.setVisibility(View.VISIBLE);
 renderSettings();
@@ -2184,6 +2242,7 @@ renderSettings();
 void closeSettings(boolean save) {
 settingsOpen = false;
 settingsInPool = false;
+settingsInStats = false;
 settingsView.setVisibility(View.GONE);
 if (save) {
 Config.save(prefs);
@@ -2205,13 +2264,17 @@ if (inReader) scheduleExplain();
 
 void renderSettings() {
 if (settingsTitle != null) {
-settingsTitle.setText(settingsInPool ? "AI 模型池" : "设置");
+settingsTitle.setText(settingsInStats ? "生成统计"
+: settingsInPool ? "AI 模型池" : "设置");
 }
 if (settingsHint != null) {
-settingsHint.setText(settingsInPool
+settingsHint.setText(settingsInStats
+? "↑↓ 查看 OK 刷新 返回 回到模型池。只统计 v0.12.9 之后的新生成，旧缓存没有来源记录。"
+: settingsInPool
 ? "↑↓ 选择 ←→/OK 勾选或切换 OK 编辑字段 返回 回到设置。API Key 只存在电视本地。"
 : "↑↓ 选择 ←→ 切换选项 OK 进入/编辑 返回 保存并关闭。");
 }
+if (settingsInStats) { renderStatsPage(); return; }
 settingsRows.removeAllViews();
 int[] rows = settingsPageRows();
 int focusChildIdx = 0;
@@ -2220,6 +2283,7 @@ for (int i : rows) {
 String group = null;
 if (settingsInPool && i == 0) group = "勾选启用，谁有空谁上";
 else if (settingsInPool && i == 7) group = "条目配置";
+else if (settingsInPool && i == 28) group = "数据";
 else if (!settingsInPool && i == 13) group = "阅读";
 else if (!settingsInPool && i == 21) group = "NAS 书库（WebDAV）";
 if (group != null) {
@@ -2257,6 +2321,110 @@ settingsScroll.post(() -> {
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
 int y = childIdx == 0 ? 0 : row.getTop() - dp(120);
+settingsScroll.smoothScrollTo(0, Math.max(0, y));
+}
+});
+}
+
+
+/** Fun page: who generated what share of the explanations, how fast,
+ *  how reliably. Bars are share of successful generations. */
+void renderStatsPage() {
+settingsRows.removeAllViews();
+int totalOk = 0, totalFail = 0;
+long weightedDur = 0;
+for (CacheDb.Stat st : settingsStats) {
+totalOk += st.okCount;
+totalFail += st.failCount;
+weightedDur += st.avgDurMs * st.okCount;
+}
+StringBuilder summary = new StringBuilder();
+summary.append("共成功 ").append(totalOk).append(" 次");
+if (totalFail > 0) summary.append(" · 失败 ").append(totalFail).append(" 次");
+if (totalOk > 0) {
+summary.append(" · 平均 ")
+.append(String.format(Locale.US, "%.1fs", weightedDur / 1000f / totalOk));
+}
+if (inReader && art != null) {
+summary.append(" · 本书 ").append(cache.generationOkForArt(art.id)).append(" 次");
+}
+TextView head = tv(summary.toString(), 16, ACCENT);
+head.setTypeface(Typeface.DEFAULT_BOLD);
+head.setPadding(dp(4), dp(2), 0, dp(12));
+settingsRows.addView(head);
+if (settingsStats.isEmpty()) {
+TextView empty = tv("还没有生成记录，读几句再回来看看谁干的活最多。", 17, MUTED);
+empty.setPadding(dp(20), dp(18), dp(20), dp(18));
+empty.setBackground(bg(PANEL2, dp(12), ACCENT));
+settingsRows.addView(empty);
+return;
+}
+int[] barColors = {ACCENT, ACCENT2, Color.parseColor("#7EA8E8"),
+Color.parseColor("#B49AE0"), Color.parseColor("#E88CA0"),
+Color.parseColor("#E8D07E"), Color.parseColor("#8ED0A0")};
+java.text.SimpleDateFormat fmt =
+new java.text.SimpleDateFormat("M月d日 HH:mm", Locale.CHINA);
+int focusChildIdx = 1;
+for (int i = 0; i < settingsStats.size(); i++) {
+CacheDb.Stat st = settingsStats.get(i);
+if (i == settingsFocus) focusChildIdx = settingsRows.getChildCount();
+LinearLayout card = new LinearLayout(this);
+card.setOrientation(LinearLayout.VERTICAL);
+card.setPadding(dp(20), dp(14), dp(20), dp(14));
+card.setBackground(bg(i == settingsFocus ? PANEL2 : PANEL, dp(12),
+i == settingsFocus ? ACCENT : 0));
+LinearLayout.LayoutParams clp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+clp.bottomMargin = dp(10);
+card.setLayoutParams(clp);
+LinearLayout top = new LinearLayout(this);
+top.setOrientation(LinearLayout.HORIZONTAL);
+top.setGravity(Gravity.CENTER_VERTICAL);
+String providerShort = st.provider.replace("（免费）", "").replace(" (Mac)", "");
+String name = providerShort.isEmpty() ? st.model
+: st.model.isEmpty() ? providerShort : providerShort + " · " + st.model;
+TextView nameView = tv(name, 18, i == settingsFocus ? TEXT : MUTED);
+nameView.setSingleLine(true);
+nameView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+top.addView(nameView, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+int share = totalOk > 0 ? Math.round(st.okCount * 100f / totalOk) : 0;
+TextView count = tv(st.okCount + " 次 · " + share + "%", 18, ACCENT);
+count.setTypeface(Typeface.DEFAULT_BOLD);
+top.addView(count);
+card.addView(top);
+// share bar
+LinearLayout barBox = new LinearLayout(this);
+barBox.setOrientation(LinearLayout.HORIZONTAL);
+barBox.setBackground(bg(PANEL2, dp(999), 0));
+LinearLayout.LayoutParams blp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(10), 0);
+blp.topMargin = dp(10);
+barBox.setLayoutParams(blp);
+View fill = new View(this);
+fill.setBackground(bg(barColors[i % barColors.length], dp(999), 0));
+barBox.addView(fill, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, share)));
+View rest = new View(this);
+barBox.addView(rest, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, Math.max(0, 100 - share)));
+card.addView(barBox);
+int attempts = st.okCount + st.failCount;
+int rate = attempts > 0 ? Math.round(st.okCount * 100f / attempts) : 100;
+String chars = st.totalChars >= 10000
+? String.format(Locale.US, "%.1f万字", st.totalChars / 10000f)
+: st.totalChars + "字";
+String detail = "平均 " + String.format(Locale.US, "%.1fs", st.avgDurMs / 1000f)
++ " · 成功率 " + rate + "%"
++ (st.failCount > 0 ? "（失败 " + st.failCount + "）" : "")
++ " · 共生成 " + chars
++ (st.lastTs > 0 ? " · 最近 " + fmt.format(new java.util.Date(st.lastTs)) : "");
+TextView detailView = tv(detail, 14, DIM);
+detailView.setPadding(0, dp(8), 0, 0);
+card.addView(detailView);
+settingsRows.addView(card);
+}
+final int childIdx = focusChildIdx;
+settingsScroll.post(() -> {
+if (childIdx < settingsRows.getChildCount()) {
+View row = settingsRows.getChildAt(childIdx);
+int y = childIdx <= 1 ? 0 : row.getTop() - dp(120);
 settingsScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
@@ -2311,7 +2479,11 @@ moveSettingsFocus(-1); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT:
 case KeyEvent.KEYCODE_DPAD_RIGHT: {
 int d = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
-if (settingsFocus == ROW_POOL_ENTRY) {
+if (settingsInStats) {
+// stats page: left/right do nothing
+} else if (settingsFocus == 28) {
+if (d > 0) enterStatsSettings();
+} else if (settingsFocus == ROW_POOL_ENTRY) {
 if (d > 0) enterPoolSettings();
 } else if (settingsFocus >= 0 && settingsFocus < Config.PRESETS.length) {
 boolean on = !Config.isEnabled(settingsFocus, prefs);
@@ -2418,7 +2590,12 @@ return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus == ROW_POOL_ENTRY) {
+if (settingsInStats) {
+settingsStats = cache.generationStats();
+renderSettings();
+} else if (settingsFocus == 28) {
+enterStatsSettings();
+} else if (settingsFocus == ROW_POOL_ENTRY) {
 enterPoolSettings();
 } else if ((settingsFocus >= 0 && settingsFocus <= 8) || (settingsFocus >= 13 && settingsFocus <= 20) || settingsFocus == 27) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
@@ -2439,7 +2616,8 @@ closeSettings(true);
 return true;
 case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
-if (settingsInPool) exitPoolSettings();
+if (settingsInStats) exitStatsSettings();
+else if (settingsInPool) exitPoolSettings();
 else closeSettings(true);
 return true;
 case KeyEvent.KEYCODE_MENU:
