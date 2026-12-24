@@ -33,6 +33,17 @@ public class Epub {
     }
 
     public static Book parse(File file) throws Exception {
+        return parse(file, false);
+    }
+
+    /** Metadata + cover only, without extracting/splitting the body text.
+     *  Used to refresh the bookshelf quickly; the full parse happens when
+     *  the book is opened (or in the background to fill in para counts). */
+    public static Book parseMetadata(File file) throws Exception {
+        return parse(file, true);
+    }
+
+    private static Book parse(File file, boolean metadataOnly) throws Exception {
         Book book = new Book();
         try (ZipFile zip = new ZipFile(file)) {
             Map<String, ZipEntry> entries = new HashMap<>();
@@ -79,6 +90,7 @@ public class Epub {
                     break;
                 }
             }
+            if (metadataOnly) return book;
             // spine in reading order
             List<String> spine = new ArrayList<>();
             Matcher refs = Pattern.compile("<itemref\\s+[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);

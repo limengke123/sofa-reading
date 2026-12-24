@@ -6,6 +6,9 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /** Local cache of generated sentence explanations, keyed by article/para/sentence/model. */
 public class CacheDb extends SQLiteOpenHelper {
     public CacheDb(Context ctx) { super(ctx, "sofa.db", null, 1); }
@@ -51,6 +54,22 @@ public class CacheDb extends SQLiteOpenHelper {
                 "k LIKE ?", new String[]{prefix + "%"}, null, null, null)) {
             return c.moveToFirst() ? c.getInt(0) : 0;
         }
+    }
+    /** Mark counts for every article in one query (shelf rendering). */
+    public synchronized Map<String, Integer> countAllMarks() {
+        Map<String, Integer> counts = new HashMap<>();
+        try (Cursor c = getReadableDatabase().query("marks", new String[]{"k"},
+                null, null, null, null, null)) {
+            while (c.moveToNext()) {
+                String k = c.getString(0);
+                int bar = k == null ? -1 : k.indexOf('|');
+                if (bar <= 0) continue;
+                String id = k.substring(0, bar);
+                Integer n = counts.get(id);
+                counts.put(id, n == null ? 1 : n + 1);
+            }
+        }
+        return counts;
     }
     public synchronized boolean isMarked(String key) {
         try (Cursor c = getReadableDatabase().query("marks", new String[]{"k"},

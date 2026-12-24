@@ -36,12 +36,19 @@ import org.json.JSONObject;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
 * 沙发精读: split-screen intensive reading for Android TV.
@@ -191,19 +198,43 @@ static class Article {
 String id, title, author; int wordCount; List<Para> paras = new ArrayList<>();
 String lang = "en"; // detected/metadata language code, "" = unknown yet
 String remoteUrl; String localPath; String coverPath; long remoteSize;
+// Shelf-catalog fields: a downloaded book can sit on the shelf as metadata
+// only (paras empty, localPath set) until it is opened / background-parsed.
+int paraCount = 0; long fileSize = 0; long fileModified = 0;
 }
 
 final List<Article> articles = new ArrayList<>();
 final Map<String, String> samples = new HashMap<>(); // articleId|p:s -> marked text
 final Handler ui = new Handler(Looper.getMainLooper());
 final ExecutorService io = Executors.newSingleThreadExecutor();
+// Shelf refresh runs off the download/test queue, and local vs NAS scans run
+// in parallel so neither waits for the other.
+final ExecutorService shelfIo = Executors.newSingleThreadExecutor(daemonThreads("shelf", Thread.NORM_PRIORITY - 2));
+final ExecutorService nasIo = Executors.newSingleThreadExecutor(daemonThreads("nas", Thread.NORM_PRIORITY - 1));
+final ExecutorService coverIo = Executors.newFixedThreadPool(2, daemonThreads("cover", Thread.NORM_PRIORITY - 1));
+static ThreadFactory daemonThreads(final String name, final int priority) {
+return r -> {
+Thread t = new Thread(r, "sofa-" + name);
+t.setDaemon(true);
+t.setPriority(priority);
+return t;
+};
+}
+volatile boolean destroyed = false;
+String openingBookId = "";
+final Set<String> bodyLoadedIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
+boolean shelfRefreshPending = false;
+boolean catalogSavePending = false;
+String localStatus = "";
 CacheDb cache;
 TextToSpeech tts;
 SharedPreferences prefs;
 
 LinearLayout shelfView, readerView, cardsBox, settingsView, settingsRows, tocView, tocRows;
 ScrollView tocScroll, shelfScroll;
-final Map<String, android.graphics.Bitmap> coverCache = new HashMap<>();
+final Map<String, android.graphics.Bitmap> coverCache = new ConcurrentHashMap<>();
+final Set<String> coverLoading = Collections.newSetFromMap(new ConcurrentHashMap<>());
+final Set<String> coverFailed = Collections.newSetFromMap(new ConcurrentHashMap<>());
 boolean tocOpen = false;
 int tocFocus = 0;
 int shelfCols = 5;
@@ -252,6 +283,7 @@ prefs = getSharedPreferences("sofa", MODE_PRIVATE);
 Config.load(prefs);
 loadReadingPrefs();
 loadData();
+loadCatalogCache();
 nasHost = prefs.getString("nas_host", nasHost);
 nasPath = prefs.getString("nas_path", nasPath);
 nasUser = prefs.getString("nas_user", "");
@@ -266,10 +298,14 @@ if (status == TextToSpeech.SUCCESS) tts.setLanguage(Locale.US);
 }
 
 @Override protected void onDestroy() {
+destroyed = true;
 cancelAllAi();
 aiExec.shutdownNow();
 if (tts!= null) tts.shutdown();
 io.shutdownNow();
+shelfIo.shutdownNow();
+nasIo.shutdownNow();
+coverIo.shutdownNow();
 super.onDestroy();
 }
 
@@ -333,6 +369,7 @@ JSONArray ss = po.getJSONArray("sentences");
 for (int k = 0; k < ss.length(); k++) p.sentences.add(ss.getString(k));
 if (!p.sentences.isEmpty()) a.paras.add(p);
 }
+a.paraCount = a.paras.size();
 if (!hiddenBooks().contains(a.id)) articles.add(a);
 }
 } catch (Exception ignored) {}
@@ -574,6 +611,7 @@ int[][] coverPalettes = {
 {0xFF1D3557, 0xFF457B9D}, {0xFF3A2E5C, 0xFF7B5EA7}, {0xFF134E4A, 0xFF2A9D8F},
 {0xFF5C2E2E, 0xFFBC6C25}, {0xFF22223B, 0xFF4A4E69}, {0xFF3D348B, 0xFF7678ED},
 {0xFF583101, 0xFFBC6C25}, {0xFF0B3954, 0xFF087E8B}};
+Map<String, Integer> markCounts = cache.countAllMarks();
 for (int rowStart = 0; rowStart < articles.size(); rowStart += shelfCols) {
 LinearLayout row = new LinearLayout(this);
 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -594,7 +632,9 @@ continue;
 Article a = articles.get(i);
 boolean focused = i == focusIdx;
 int savedPara = prefs.getInt(a.id + ":para", 0);
-int pct = a.paras.isEmpty() ? 0 : savedPara * 100 / a.paras.size();
+int totalParas = articleParaCount(a);
+boolean downloaded = isDownloaded(a);
+int pct = totalParas > 0 ? Math.min(100, savedPara * 100 / totalParas) : 0;
 LinearLayout card = new LinearLayout(this);
 card.setOrientation(LinearLayout.VERTICAL);
 card.setPadding(dp(10), dp(10), dp(10), dp(12));
@@ -613,28 +653,18 @@ coverBg.setCornerRadius(dp(12));
 coverFrame.setBackground(coverBg);
 boolean hasCoverImage = false;
 if (a.coverPath != null) {
-try {
-ImageView cover = new ImageView(this);
+// Never decode covers on the UI thread: show the generated cover first,
+// swap the real one in when the background decode lands.
 android.graphics.Bitmap thumb = coverCache.get(a.coverPath);
-if (thumb == null) {
-BitmapFactory.Options bounds = new BitmapFactory.Options();
-bounds.inJustDecodeBounds = true;
-BitmapFactory.decodeFile(a.coverPath, bounds);
-int sample = 1;
-while (bounds.outWidth / (sample * 2) >= dp(160) && bounds.outHeight / (sample * 2) >= dp(230)) sample *= 2;
-BitmapFactory.Options opts = new BitmapFactory.Options();
-opts.inSampleSize = sample;
-thumb = BitmapFactory.decodeFile(a.coverPath, opts);
-if (thumb != null) coverCache.put(a.coverPath, thumb);
-}
-if (thumb != null) {
+if (thumb == null) requestCover(a.coverPath);
+else {
+ImageView cover = new ImageView(this);
 cover.setImageBitmap(thumb);
 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
 coverFrame.addView(cover, new FrameLayout.LayoutParams(
 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 hasCoverImage = true;
 }
-} catch (Exception ignored) {}
 }
 if (!hasCoverImage) {
 LinearLayout coverTexts = new LinearLayout(this);
@@ -649,7 +679,7 @@ rule.setBackgroundColor(ACCENT);
 LinearLayout.LayoutParams ruleLp = lp(dp(34), dp(3), 0);
 ruleLp.bottomMargin = dp(10);
 coverTexts.addView(rule, ruleLp);
-String coverFoot = a.paras.isEmpty() ? "NAS 书库"
+String coverFoot = !downloaded ? "NAS 书库"
 : (a.author == null || a.author.isEmpty() ? "精读文章" : a.author);
 TextView foot = tv(coverFoot, 12, 0xCCFFFFFF);
 foot.setSingleLine(true);
@@ -658,7 +688,7 @@ coverTexts.addView(foot);
 coverFrame.addView(coverTexts, new FrameLayout.LayoutParams(
 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 }
-if (!a.paras.isEmpty() && pct > 0) {
+if (downloaded && pct > 0) {
 TextView badge = tv(pct + "%", 12, 0xFFFFFFFF);
 badge.setTypeface(Typeface.DEFAULT_BOLD);
 badge.setPadding(dp(8), dp(2), dp(8), dp(2));
@@ -702,10 +732,12 @@ title.setMaxLines(2);
 title.setEllipsize(android.text.TextUtils.TruncateAt.END);
 title.setPadding(0, dp(8), 0, 0);
 card.addView(title);
-int marks = cache.countMarks(a.id + "|");
-String meta = a.paras.isEmpty()
+Integer markCount = markCounts.get(a.id);
+int marks = markCount == null ? 0 : markCount;
+String meta = !downloaded
 ? "未下载" + (a.remoteSize > 0 ? " · " + String.format("%.1f MB", a.remoteSize / 1048576f) : "")
-: (savedPara > 0 ? "继续第 " + (savedPara + 1) + " 段" : "未开始")
+: (savedPara > 0 ? "继续第 " + (savedPara + 1) + " 段"
+: totalParas > 0 ? "未开始" : "已下载")
 + (marks > 0 ? " · 标记 " + marks + " 句" : "");
 TextView metaView = tv(meta, 12, focused ? ACCENT : MUTED);
 metaView.setSingleLine(true);
@@ -729,8 +761,57 @@ else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll
 }
 });
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
-footerPos.setText(nasStatus);
+footerPos.setText(shelfFooterStatus());
 updateClock();
+}
+
+int articleParaCount(Article a) {
+return !a.paras.isEmpty() ? a.paras.size() : a.paraCount;
+}
+boolean isDownloaded(Article a) {
+return !a.paras.isEmpty() || a.localPath != null;
+}
+String shelfFooterStatus() {
+if (!localStatus.isEmpty() && !nasStatus.isEmpty()) return localStatus + " · " + nasStatus;
+return !localStatus.isEmpty() ? localStatus : nasStatus;
+}
+/** Coalesced shelf refresh for background updates: many books landing in a
+ *  row cause one re-render (and one catalog save), not one per book. */
+void scheduleShelfRefresh(boolean saveCatalog) {
+if (saveCatalog) catalogSavePending = true;
+if (shelfRefreshPending) return;
+shelfRefreshPending = true;
+ui.postDelayed(() -> {
+shelfRefreshPending = false;
+if (catalogSavePending) { catalogSavePending = false; saveCatalogCache(); }
+if (!inReader && !destroyed) renderShelf();
+}, 120);
+}
+void requestCover(final String path) {
+if (path == null || coverCache.containsKey(path)
+|| coverFailed.contains(path) || !coverLoading.add(path)) return;
+final int targetW = dp(160), targetH = dp(230);
+coverIo.execute(() -> {
+android.graphics.Bitmap thumb = null;
+try {
+BitmapFactory.Options bounds = new BitmapFactory.Options();
+bounds.inJustDecodeBounds = true;
+BitmapFactory.decodeFile(path, bounds);
+int sample = 1;
+while (bounds.outWidth / (sample * 2) >= targetW
+&& bounds.outHeight / (sample * 2) >= targetH) sample *= 2;
+BitmapFactory.Options opts = new BitmapFactory.Options();
+opts.inSampleSize = sample;
+thumb = BitmapFactory.decodeFile(path, opts);
+} catch (Exception ignored) {}
+coverLoading.remove(path);
+if (thumb != null) {
+coverCache.put(path, thumb);
+ui.post(() -> scheduleShelfRefresh(false));
+} else {
+coverFailed.add(path);
+}
+});
 }
 
 void confirmDeleteArticle() {
@@ -753,18 +834,26 @@ if (target.localPath != null) new java.io.File(target.localPath).delete();
 if (target.coverPath != null) {
 new java.io.File(target.coverPath).delete();
 coverCache.remove(target.coverPath);
+coverFailed.remove(target.coverPath);
 }
 java.util.Set<String> hidden = hiddenBooks();
 hidden.add(target.id);
 prefs.edit().putStringSet("hidden_books", hidden).apply();
 articles.remove(target);
 focusIdx = Math.max(0, Math.min(focusIdx, articles.size() - 1));
+saveCatalogCache();
 renderShelf();
 toast("已移除《" + target.title + "》");
 }
 
 void openArticle() {
-Article target = articles.get(focusIdx);
+if (articles.isEmpty()) return;
+Article target = articles.get(Math.min(focusIdx, articles.size() - 1));
+if (!openingBookId.isEmpty()) { toast("正在打开上一本书…"); return; }
+if (target.paras.isEmpty() && target.localPath != null) {
+openLocalBook(target);
+return;
+}
 if (target.paras.isEmpty() && target.remoteUrl != null) {
 downloadAndOpen(target);
 return;
@@ -787,6 +876,42 @@ prefs.edit().putBoolean(art.id + ":lang_notified", true).apply();
 toast("已识别为" + OllamaClient.langName(effLang) + "，按" + OllamaClient.langName(effLang) + "语法拆解（设置里可改）");
 }
 renderPara(true);
+}
+
+/** A downloaded book may be on the shelf as catalog metadata only; parse
+ *  the body on demand instead of paying that cost for every book at startup. */
+void openLocalBook(final Article target) {
+openingBookId = target.id;
+toast("正在打开《" + target.title + "》…");
+final String path = target.localPath;
+io.execute(() -> {
+try {
+java.io.File f = new java.io.File(path);
+Article parsed = articleFromEpub(f, f.getName());
+parsed.remoteUrl = target.remoteUrl;
+parsed.remoteSize = target.remoteSize;
+ui.post(() -> {
+openingBookId = "";
+Article merged = mergeArticle(parsed);
+saveCatalogCache();
+if (merged == null) { toast("这本书已被移除"); return; }
+// Only yank the user into the book if they are still on its card.
+if (!inReader && focusIdx < articles.size()
+&& articles.get(focusIdx).id.equals(merged.id)) {
+focusIdx = articles.indexOf(merged);
+openArticle();
+} else if (!inReader) {
+toast("《" + merged.title + "》已准备好");
+scheduleShelfRefresh(false);
+}
+});
+} catch (Exception e) {
+ui.post(() -> {
+openingBookId = "";
+toast("打开失败：" + e.getMessage());
+});
+}
+});
 }
 
 /** Effective intensive-reading language: per-book override (set in
@@ -1411,6 +1536,81 @@ refreshAiWindow(false);
 });
 }
 
+
+// ---------- shelf catalog cache ----------
+// The shelf must paint instantly on startup, so the last known book list
+// (local downloads + NAS placeholders, metadata only) is persisted and
+// shown first; background scans then refresh it book by book.
+static final String CATALOG_PREF = "shelf_catalog_v1";
+
+void loadCatalogCache() {
+try {
+String raw = prefs.getString(CATALOG_PREF, "");
+if (raw == null || raw.isEmpty()) return;
+JSONArray arr = new JSONArray(raw);
+Set<String> hidden = hiddenBooks();
+Set<String> seen = new HashSet<>();
+for (Article a : articles) seen.add(a.id);
+for (int i = 0; i < arr.length(); i++) {
+JSONObject o = arr.getJSONObject(i);
+Article a = new Article();
+a.id = o.optString("id");
+if (a.id.isEmpty() || hidden.contains(a.id) || !seen.add(a.id)) continue;
+a.title = o.optString("title");
+a.author = o.optString("author");
+a.lang = o.optString("lang");
+a.wordCount = o.optInt("wordCount");
+a.paraCount = o.optInt("paraCount");
+a.localPath = emptyToNull(o.optString("localPath"));
+a.remoteUrl = emptyToNull(o.optString("remoteUrl"));
+a.remoteSize = o.optLong("remoteSize");
+a.coverPath = emptyToNull(o.optString("coverPath"));
+a.fileSize = o.optLong("fileSize");
+a.fileModified = o.optLong("fileModified");
+if (a.localPath != null && !new java.io.File(a.localPath).exists()) {
+a.localPath = null; // downloaded copy gone; keep as NAS placeholder
+a.fileSize = 0; a.fileModified = 0;
+}
+if (a.coverPath != null && !new java.io.File(a.coverPath).exists()) a.coverPath = null;
+if (a.localPath == null && a.remoteUrl == null) continue;
+if (a.title.isEmpty()) a.title = "未命名";
+articles.add(a);
+}
+} catch (Exception ignored) {}
+}
+static String emptyToNull(String v) {
+return v == null || v.isEmpty() ? null : v;
+}
+void saveCatalogCache() {
+try {
+JSONArray arr = new JSONArray();
+Set<String> hidden = hiddenBooks();
+for (Article a : articles) {
+if (hidden.contains(a.id)) continue;
+if (a.localPath == null && a.remoteUrl == null) continue; // bundled
+JSONObject o = new JSONObject();
+o.put("id", a.id);
+o.put("title", a.title == null ? "" : a.title);
+o.put("author", a.author == null ? "" : a.author);
+o.put("lang", a.lang == null ? "" : a.lang);
+o.put("wordCount", a.wordCount);
+o.put("paraCount", articleParaCount(a));
+o.put("localPath", a.localPath == null ? "" : a.localPath);
+o.put("remoteUrl", a.remoteUrl == null ? "" : a.remoteUrl);
+o.put("remoteSize", a.remoteSize);
+o.put("coverPath", a.coverPath == null ? "" : a.coverPath);
+o.put("fileSize", a.fileSize);
+o.put("fileModified", a.fileModified);
+arr.put(o);
+}
+prefs.edit().putString(CATALOG_PREF, arr.toString()).apply();
+} catch (Exception ignored) {}
+}
+Article findArticle(String id) {
+for (Article a : articles) if (a.id.equals(id)) return a;
+return null;
+}
+
 // ---------- NAS (WebDAV) + EPUB ----------
 java.net.HttpURLConnection openNas(String url) throws Exception {
 java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
@@ -1460,33 +1660,152 @@ d.mkdirs();
 return d;
 }
 void loadLocalBooks() {
-io.execute(() -> {
+// Snapshot current catalog metadata on the UI thread; the background scan
+// only reads the snapshot and posts merges back to the UI thread.
+final Map<String, Article> snapshot = new HashMap<>();
+for (Article a : articles) {
+Article copy = new Article();
+copy.id = a.id; copy.title = a.title; copy.author = a.author; copy.lang = a.lang;
+copy.wordCount = a.wordCount; copy.paraCount = articleParaCount(a);
+copy.localPath = a.localPath; copy.remoteUrl = a.remoteUrl; copy.remoteSize = a.remoteSize;
+copy.coverPath = a.coverPath; copy.fileSize = a.fileSize; copy.fileModified = a.fileModified;
+snapshot.put(copy.id, copy);
+}
+localStatus = "正在更新本地书库…";
+if (footerPos != null && !inReader) footerPos.setText(shelfFooterStatus());
+shelfIo.execute(() -> {
 java.io.File[] parts = booksDir().listFiles((d, n) -> n.toLowerCase().endsWith(".part"));
 if (parts != null) for (java.io.File pf : parts) pf.delete();
 java.io.File[] files = booksDir().listFiles((d, n) -> n.toLowerCase().endsWith(".epub"));
-if (files == null) return;
-List<Article> loaded = new ArrayList<>();
+if (files == null) files = new java.io.File[0];
+Arrays.sort(files, Comparator.comparing(java.io.File::getName));
+Set<String> presentIds = new HashSet<>();
+List<java.io.File> needBody = new ArrayList<>();
 for (java.io.File f : files) {
-try { loaded.add(articleFromEpub(f, f.getName())); } catch (Exception ignored) {}
+if (destroyed) return;
+String id = bookId(f.getName());
+presentIds.add(id);
+Article existing = snapshot.get(id);
+boolean unchanged = existing != null
+&& f.getAbsolutePath().equals(existing.localPath)
+&& existing.fileSize == f.length()
+&& existing.fileModified == f.lastModified()
+&& existing.title != null && !existing.title.isEmpty()
+&& (existing.coverPath == null || new java.io.File(existing.coverPath).exists());
+if (unchanged) {
+if (existing.paraCount == 0) needBody.add(f);
+continue; // cached catalog entry is already on the shelf
 }
+try {
+Article meta = articleFromEpubMetadata(f, f.getName());
+if (existing != null && existing.fileSize == f.length()
+&& existing.fileModified == f.lastModified()) {
+// Same file, just repairing a missing cover etc.: keep known counts.
+meta.paraCount = existing.paraCount;
+meta.wordCount = existing.wordCount;
+if (meta.lang == null || meta.lang.isEmpty()) meta.lang = existing.lang;
+}
+if (meta.paraCount == 0) needBody.add(f);
 ui.post(() -> {
-for (Article a : loaded) mergeArticle(a);
-if (!inReader) renderShelf();
+mergeArticle(meta);
+scheduleShelfRefresh(true);
 });
+} catch (Exception ignored) {
+// Corrupt/unsupported EPUB: keep any cached card, skip new ones.
+}
+}
+// Reconcile deletions once the directory listing is known.
+ui.post(() -> {
+for (int i = articles.size() - 1; i >= 0; i--) {
+Article a = articles.get(i);
+if (a.localPath != null && !presentIds.contains(a.id)) {
+if (a.remoteUrl != null) {
+a.localPath = null; a.fileSize = 0; a.fileModified = 0;
+} else {
+articles.remove(i);
+}
+}
+}
+focusIdx = Math.max(0, Math.min(focusIdx, Math.max(0, articles.size() - 1)));
+localStatus = "";
+scheduleShelfRefresh(true);
+});
+// Fill in paragraph counts (for progress %) in the background, most
+// recently read first, pausing while the user is actually reading.
+needBody.sort((x, y) -> Long.compare(
+prefs.getLong(bookId(y.getName()) + ":last", 0),
+prefs.getLong(bookId(x.getName()) + ":last", 0)));
+for (java.io.File f : needBody) {
+String id = bookId(f.getName());
+while (inReader && !destroyed) {
+try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+}
+if (destroyed) return;
+if (bodyLoadedIds.contains(id)) continue;
+long size = f.length(), modified = f.lastModified();
+try {
+Article parsed = articleFromEpub(f, f.getName());
+if (f.length() != size || f.lastModified() != modified) continue;
+ui.post(() -> {
+mergeArticle(parsed);
+scheduleShelfRefresh(true);
+});
+} catch (Exception e) {
+// Remember the failure (paraCount -1) so we do not re-parse a broken
+// book on every startup; opening it still reports the real error.
+ui.post(() -> {
+Article a = findArticle(id);
+if (a != null && a.paraCount == 0 && a.paras.isEmpty()) {
+a.paraCount = -1;
+saveCatalogCache();
+}
+});
+}
+}
 });
 }
 java.util.Set<String> hiddenBooks() {
 return new java.util.HashSet<>(prefs.getStringSet("hidden_books", new java.util.HashSet<>()));
 }
-void mergeArticle(Article incoming) {
-if (hiddenBooks().contains(incoming.id)) return;
+/** Merge a catalog/metadata/full article into the shelf, preserving the
+ *  richer data (parsed body, OPF title, known counts) already present.
+ *  Returns the article now on the shelf, or null if hidden. UI thread only. */
+Article mergeArticle(Article incoming) {
+if (hiddenBooks().contains(incoming.id)) return null;
+if (!incoming.paras.isEmpty()) bodyLoadedIds.add(incoming.id);
 for (int i = 0; i < articles.size(); i++) {
-if (articles.get(i).id.equals(incoming.id)) {
-if (articles.get(i).paras.isEmpty() || !incoming.paras.isEmpty()) articles.set(i, incoming);
-return;
+Article existing = articles.get(i);
+if (!existing.id.equals(incoming.id)) continue;
+if (!incoming.paras.isEmpty() && existing.paras.isEmpty()) {
+if (incoming.remoteUrl == null) incoming.remoteUrl = existing.remoteUrl;
+if (incoming.remoteSize == 0) incoming.remoteSize = existing.remoteSize;
+if (incoming.coverPath == null) incoming.coverPath = existing.coverPath;
+articles.set(i, incoming);
+return incoming;
 }
+updateArticleMetadata(existing, incoming);
+return existing;
 }
 articles.add(incoming);
+return incoming;
+}
+void updateArticleMetadata(Article dst, Article src) {
+boolean remotePlaceholder = src.localPath == null && src.paras.isEmpty();
+// A NAS placeholder only knows the file name; never let it downgrade
+// real OPF metadata already on the card.
+if (src.title != null && !src.title.isEmpty()
+&& (!remotePlaceholder || dst.title == null || dst.title.isEmpty())) dst.title = src.title;
+if (src.author != null && !src.author.isEmpty()) dst.author = src.author;
+if (src.lang != null && !src.lang.isEmpty()) dst.lang = src.lang;
+if (src.wordCount > 0) dst.wordCount = src.wordCount;
+if (src.paraCount > 0) dst.paraCount = src.paraCount;
+else if (src.paraCount < 0 && dst.paraCount == 0) dst.paraCount = src.paraCount;
+if (src.localPath != null) dst.localPath = src.localPath;
+if (src.remoteUrl != null) dst.remoteUrl = src.remoteUrl;
+if (src.remoteSize > 0) dst.remoteSize = src.remoteSize;
+if (src.coverPath != null) dst.coverPath = src.coverPath;
+if (src.fileSize > 0) dst.fileSize = src.fileSize;
+if (src.fileModified > 0) dst.fileModified = src.fileModified;
 }
 Article articleFromEpub(java.io.File f, String fileName) throws Exception {
 Epub.Book b = Epub.parse(f);
@@ -1497,6 +1816,8 @@ a.author = b.author;
 a.lang = b.lang.isEmpty() ? "en" : b.lang;
 a.wordCount = b.wordCount;
 a.localPath = f.getAbsolutePath();
+a.fileSize = f.length();
+a.fileModified = f.lastModified();
 for (Epub.ParaData pd : b.paras) {
 Para para = new Para();
 para.section = pd.section;
@@ -1504,19 +1825,38 @@ para.text = pd.text;
 para.sentences = pd.sentences;
 a.paras.add(para);
 }
-if (b.cover != null && b.cover.length > 0) {
+a.paraCount = a.paras.size();
+writeCover(a, b);
+return a;
+}
+Article articleFromEpubMetadata(java.io.File f, String fileName) throws Exception {
+Epub.Book b = Epub.parseMetadata(f);
+Article a = new Article();
+a.id = bookId(fileName);
+a.title = b.title;
+a.author = b.author;
+a.lang = b.lang; // may be ""; full parse detects it later
+a.localPath = f.getAbsolutePath();
+a.fileSize = f.length();
+a.fileModified = f.lastModified();
+writeCover(a, b);
+return a;
+}
+void writeCover(Article a, Epub.Book b) {
+if (b.cover == null || b.cover.length == 0) return;
+try {
 java.io.File cover = new java.io.File(getFilesDir(), "covers/" + a.id + "." + b.coverExt);
 cover.getParentFile().mkdirs();
 try (java.io.FileOutputStream out = new java.io.FileOutputStream(cover)) { out.write(b.cover); }
 a.coverPath = cover.getAbsolutePath();
-}
-return a;
+coverFailed.remove(a.coverPath);
+} catch (Exception ignored) {}
 }
 void scanNas(boolean announce) {
 if (nasUser.isEmpty()) { if (announce) toast("先在设置里填 NAS 账号"); return; }
 saveNasPrefs();
 if (announce) toast("正在扫描 NAS 书库…");
-io.execute(() -> {
+nasIo.execute(() -> {
 try {
 java.net.HttpURLConnection c = openNas(nasBase() + "/");
 try {
@@ -1557,15 +1897,25 @@ if (lenM.find()) a.remoteSize = Long.parseLong(lenM.group(1));
 found.add(a);
 }
 ui.post(() -> {
-for (Article a : found) mergeArticle(a);
+Set<String> foundIds = new HashSet<>();
+for (Article a : found) { foundIds.add(a.id); mergeArticle(a); }
+// Reconcile: NAS placeholders that vanished from the folder leave the
+// shelf; downloaded local copies stay.
+for (int i = articles.size() - 1; i >= 0; i--) {
+Article a = articles.get(i);
+if (a.remoteUrl != null && a.localPath == null && a.paras.isEmpty()
+&& !foundIds.contains(a.id)) articles.remove(i);
+}
+focusIdx = Math.max(0, Math.min(focusIdx, Math.max(0, articles.size() - 1)));
 nasStatus = "NAS 书库 " + found.size() + " 本";
-if (!inReader) renderShelf();
+scheduleShelfRefresh(true);
 if (announce) toast(found.isEmpty() ? "NAS 文件夹里没找到 EPUB" : "扫描完成：" + found.size() + " 本 EPUB");
 });
 } catch (Exception e) {
 ui.post(() -> {
+// Keep showing the cached catalog; a failed scan must not empty the shelf.
 nasStatus = "NAS 未连接：" + e.getMessage();
-if (!inReader) renderShelf();
+scheduleShelfRefresh(false);
 if (announce) toast("扫描失败：" + e.getMessage());
 });
 }
@@ -1580,6 +1930,7 @@ in.close();
 return out.toByteArray();
 }
 void downloadAndOpen(Article target) {
+openingBookId = target.id;
 toast("正在下载《" + target.title + "》…");
 io.execute(() -> {
 try {
@@ -1618,8 +1969,11 @@ ui.post(() -> toast("下载完成，正在解析…"));
 Article parsed = articleFromEpub(dest, fileName);
 parsed.remoteUrl = target.remoteUrl;
 ui.post(() -> {
-mergeArticle(parsed);
-focusIdx = articles.indexOf(parsed);
+openingBookId = "";
+Article merged = mergeArticle(parsed);
+saveCatalogCache();
+if (merged == null) { toast("这本书已被移除"); return; }
+focusIdx = articles.indexOf(merged);
 toast("下载完成，共 " + parsed.paras.size() + " 段");
 openArticle();
 });
@@ -1629,7 +1983,10 @@ String fn = java.net.URLDecoder.decode(
 target.remoteUrl.substring(target.remoteUrl.lastIndexOf('/') + 1), "UTF-8");
 new java.io.File(booksDir(), fn + ".part").delete();
 } catch (Exception ignored) {}
-ui.post(() -> toast("打开失败：" + e.getMessage()));
+ui.post(() -> {
+openingBookId = "";
+toast("打开失败：" + e.getMessage());
+});
 }
 });
 }
