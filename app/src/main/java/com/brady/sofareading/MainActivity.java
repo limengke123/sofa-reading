@@ -253,6 +253,7 @@ final List<Integer> tocParas = new ArrayList<>();
 boolean settingsOpen = false;
 boolean settingsInPool = false;
 boolean settingsInStats = false;
+int settingsSubPage = 0; // 0 main, 1 reading, 2 NAS (pool/stats use the flags above)
 List<CacheDb.Stat> settingsStats = new ArrayList<>();
 String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass = "";
 String nasStatus = "";
@@ -1451,7 +1452,7 @@ AiJob running;
 synchronized (aiLock) { running = jobForLocked(para, sent); }
 setCurrentExplanation(running != null ? running.partial : "", false,
 running != null ? sourceLabel(running.provider.name, running.provider.model, 0) : "");
-setLoading(true);
+setLoading(running == null || running.partial.isEmpty());
 }
 renderTabs();
 // Debounce the queue rebuild: flipping fast does not start or cancel
@@ -1539,10 +1540,12 @@ if (forceCurrent && job.artId.equals(art.id) && job.p == para && job.s == sent) 
 if (!keep) cancelJobLocked(job);
 else job.current = (job.p == para && job.s == sent);
 }
-// Free models pull from the queue in order. The current sentence goes
-// to the fastest free model; prefetch takes the slowest free model so
-// a fast one stays available for the next flip. If every model is busy
-// the task simply waits in the queue — nothing is preempted.
+// Free models pull from the queue in order, by user priority first
+// and measured latency as tie-break (current: fastest of the top
+// priority; prefetch: slowest, keeping fast models free for flips).
+// ONLY_PREFETCH models never take the current sentence (unless they
+// are the only ready model) but lead prefetch. A task with no
+// eligible free model waits; later queue items may still run.
 long now = System.currentTimeMillis();
 for (int[] d : queue) {
 if (jobForLocked(d[0], d[1]) != null) continue;
@@ -1551,11 +1554,18 @@ for (Config.Provider provider : pool) {
 if (providerBusyLocked(provider.name)) continue;
 Long down = providerDownUntil.get(provider.name);
 if (down != null && down > now) continue;
+if (d[2] == 1 && provider.priority == Config.PRIORITY_ONLY_PREFETCH
+&& pool.size() > 1) continue;
 if (chosen == null) { chosen = provider; continue; }
-if (d[2] == 1 ? avgMs(provider) < avgMs(chosen)
+int rankP = d[2] == 1 ? provider.priority
+: provider.priority == Config.PRIORITY_ONLY_PREFETCH ? 2 : provider.priority;
+int rankC = d[2] == 1 ? chosen.priority
+: chosen.priority == Config.PRIORITY_ONLY_PREFETCH ? 2 : chosen.priority;
+if (rankP != rankC) { if (rankP > rankC) chosen = provider; }
+else if (d[2] == 1 ? avgMs(provider) < avgMs(chosen)
 : avgMs(provider) > avgMs(chosen)) chosen = provider;
 }
-if (chosen == null) break;
+if (chosen == null) continue;
 startJobLocked(d, chosen);
 }
 // Tasks left queued only because every free model is cooling down:
@@ -1616,6 +1626,7 @@ ui.post(() -> {
 if (isCurrentPos(job) && !readerFullscreen) {
 setCurrentExplanation(full, false,
 sourceLabel(job.provider.name, job.provider.model, 0));
+if (!full.isEmpty()) setLoading(false);
 renderTabs();
 }
 });
@@ -2156,19 +2167,80 @@ toast("打开失败：" + e.getMessage());
 
 // ---------- settings ----------
 static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
-"编辑条目", "接口类型", "Base URL", "模型", "API Key", "测试连接",
+"", "", "", "", "", "",
 "AI 右侧面板", "原文字号", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
 "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭", "AI 字号", "生成统计"};
 
-// Settings is two pages: the main page collapses the whole model pool
-// into one entry row; the pool page holds every preset toggle plus the
-// edit-target fields. Row ids stay global so actions/labels are shared.
+// Settings main page is just three submenu entries plus save; each
+// submenu holds its own rows. Row ids stay global so actions/labels
+// are shared across pages.
 static final int ROW_POOL_ENTRY = -1;
-static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY,
-13, 14, 27, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
-static final int[] SETTINGS_POOL_ROWS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 28};
+static final int ROW_READING_ENTRY = -2;
+static final int ROW_NAS_ENTRY = -3;
+static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY, ROW_READING_ENTRY, ROW_NAS_ENTRY, 26};
+static final int[] SETTINGS_READING_ROWS = {13, 14, 27, 15, 16, 17, 18, 19, 20};
+static final int[] SETTINGS_NAS_ROWS = {21, 22, 23, 24, 25};
+// Editor rows live far away from preset indices: preset rows are
+// 0..PRESETS.length-1 and grow as presets are added (v0.13.1 added
+// 智谱/魔搭 and silently shadowed the old editor rows 7/8).
+static final int ROW_EDIT_ENTRY = 100;
+static final int ROW_EDIT_TYPE = 101;
+static final int ROW_EDIT_URL = 102;
+static final int ROW_EDIT_MODEL = 103;
+static final int ROW_EDIT_KEY = 104;
+static final int ROW_EDIT_TEST = 105;
+static final int ROW_EDIT_PRIORITY = 106;
+int[] poolRows() {
+int n = Config.PRESETS.length;
+Integer[] order = new Integer[n];
+for (int i = 0; i < n; i++) order[i] = i;
+java.util.Arrays.sort(order, (a, b) -> {
+int ta = presetTier(a), tb = presetTier(b);
+if (ta != tb) return ta - tb;
+int pa = Config.presetProvider(a, prefs).priority;
+int pb = Config.presetProvider(b, prefs).priority;
+return pa != pb ? pb - pa : a - b;
+});
+int[] rows = new int[n + 8];
+for (int i = 0; i < n; i++) rows[i] = order[i];
+rows[n] = ROW_EDIT_ENTRY;
+rows[n + 1] = ROW_EDIT_TYPE;
+rows[n + 2] = ROW_EDIT_URL;
+rows[n + 3] = ROW_EDIT_MODEL;
+rows[n + 4] = ROW_EDIT_KEY;
+rows[n + 5] = ROW_EDIT_PRIORITY;
+rows[n + 6] = ROW_EDIT_TEST;
+rows[n + 7] = 28;
+return rows;
+}
+/** Pool list ordering: connected models float to the top. */
+int presetTier(int idx) {
+boolean enabled = Config.isEnabled(idx, prefs);
+boolean ready = Config.presetProvider(idx, prefs).ready();
+if (enabled && ready) return 0;
+if (enabled) return 1;
+if (ready) return 2;
+return 3;
+}
 int[] settingsPageRows() {
-return settingsInPool ? SETTINGS_POOL_ROWS : SETTINGS_MAIN_ROWS;
+if (settingsInPool) return poolRows();
+if (settingsSubPage == 1) return SETTINGS_READING_ROWS;
+if (settingsSubPage == 2) return SETTINGS_NAS_ROWS;
+return SETTINGS_MAIN_ROWS;
+}
+void enterSubPage(int page) {
+settingsSubPage = page;
+settingsFocus = settingsPageRows()[0];
+if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+void exitSubPage() {
+Config.save(prefs);
+saveNasPrefs();
+settingsFocus = settingsSubPage == 1 ? ROW_READING_ENTRY : ROW_NAS_ENTRY;
+settingsSubPage = 0;
+if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
 }
 void moveSettingsFocus(int delta) {
 if (settingsInStats) {
@@ -2187,7 +2259,7 @@ renderSettings();
 void enterPoolSettings() {
 settingsInPool = true;
 settingsInStats = false;
-settingsFocus = SETTINGS_POOL_ROWS[0];
+settingsFocus = poolRows()[0];
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
 renderSettings();
 }
@@ -2231,28 +2303,44 @@ return names + " ›";
 
 String settingLabel(int row) {
 if (row == ROW_POOL_ENTRY) return "AI 模型池";
+if (row == ROW_READING_ENTRY) return "阅读设置";
+if (row == ROW_NAS_ENTRY) return "NAS 书库";
 if (row >= 0 && row < Config.PRESETS.length) {
 return (Config.isEnabled(row, prefs) ? "✓ " : "○ ") + Config.PRESETS[row][0];
 }
-return SETTING_LABELS[row];
+switch (row) {
+case ROW_EDIT_ENTRY: return "正在编辑";
+case ROW_EDIT_TYPE: return "接口类型";
+case ROW_EDIT_URL: return "Base URL";
+case ROW_EDIT_MODEL: return "模型";
+case ROW_EDIT_KEY: return "API Key";
+case ROW_EDIT_PRIORITY: return "优先级";
+case ROW_EDIT_TEST: return "测试连接";
+default: return SETTING_LABELS[row];
+}
 }
 
 String settingValue(int row) {
 if (row == ROW_POOL_ENTRY) return poolSummaryValue();
+if (row == ROW_READING_ENTRY) return "原文 " + fontSize + " · AI " + aiFontSize + " ›";
+if (row == ROW_NAS_ENTRY) return nasHost.isEmpty() ? "未配置 ›" : nasHost + " ›";
 if (row >= 0 && row < Config.PRESETS.length) {
 Config.Provider provider = Config.presetProvider(row, prefs);
 if (!provider.usable()) return "未配置";
-if (!provider.ready()) return provider.model + " · 未填 Key";
-return provider.model;
+String suffix = provider.priority == Config.PRIORITY_NORMAL ? ""
+: " · " + Config.priorityLabel(provider.priority);
+if (!provider.ready()) return provider.model + " · 未填 Key" + suffix;
+return provider.model + suffix;
 }
 switch (row) {
-case 7: return "‹ " + Config.providerName + " ›";
-case 8: return "‹ " + (Config.isOllama() ? "Ollama" : "OpenAI 兼容") + " ›";
-case 9: return Config.baseUrl.isEmpty() ? "（未填）" : Config.baseUrl;
-case 10: return Config.model.isEmpty() ? "（未填）" : Config.model;
-case 11: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
+case ROW_EDIT_ENTRY: return "‹ " + Config.providerName + " ›";
+case ROW_EDIT_TYPE: return "‹ " + (Config.isOllama() ? "Ollama" : "OpenAI 兼容") + " ›";
+case ROW_EDIT_URL: return Config.baseUrl.isEmpty() ? "（未填）" : Config.baseUrl;
+case ROW_EDIT_MODEL: return Config.model.isEmpty() ? "（未填）" : Config.model;
+case ROW_EDIT_KEY: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
 : "••••••••" + Config.apiKey.substring(Math.max(0, Config.apiKey.length() - 4));
-case 12: return "OK 测试编辑条目";
+case ROW_EDIT_PRIORITY: return "‹ " + Config.priorityLabel(Config.priority) + " ›";
+case ROW_EDIT_TEST: return "OK 测试正在编辑的这家";
 case 13: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
 case 14: return "‹ " + fontSize + " ›";
 case 27: return "‹ " + aiFontSize + " ›";
@@ -2289,6 +2377,7 @@ void openSettings() {
 settingsOpen = true;
 settingsInPool = false;
 settingsInStats = false;
+settingsSubPage = 0;
 settingsFocus = ROW_POOL_ENTRY;
 settingsView.setVisibility(View.VISIBLE);
 renderSettings();
@@ -2298,6 +2387,7 @@ void closeSettings(boolean save) {
 settingsOpen = false;
 settingsInPool = false;
 settingsInStats = false;
+settingsSubPage = 0;
 settingsView.setVisibility(View.GONE);
 if (save) {
 Config.save(prefs);
@@ -2320,13 +2410,15 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 if (settingsTitle != null) {
 settingsTitle.setText(settingsInStats ? "生成统计"
-: settingsInPool ? "AI 模型池" : "设置");
+: settingsInPool ? "AI 模型池"
+: settingsSubPage == 1 ? "阅读设置"
+: settingsSubPage == 2 ? "NAS 书库（WebDAV）" : "设置");
 }
 if (settingsHint != null) {
 settingsHint.setText(settingsInStats
 ? "↑↓ 查看 OK 刷新 返回 回到模型池。只统计 v0.12.9 之后的新生成，旧缓存没有来源记录。"
 : settingsInPool
-? "↑↓ 选择 ←→/OK 勾选或切换 OK 编辑字段 返回 回到设置。API Key 只存在电视本地。"
+? "上面勾选启用；点哪家下面就编辑哪家，Key 和优先级都在下面调。Key 只存在电视本地。"
 : "↑↓ 选择 ←→ 切换选项 OK 进入/编辑 返回 保存并关闭。");
 }
 if (settingsInStats) { renderStatsPage(); return; }
@@ -2336,11 +2428,9 @@ int focusChildIdx = 0;
 boolean firstGroup = true;
 for (int i : rows) {
 String group = null;
-if (settingsInPool && i == 0) group = "勾选启用，谁有空谁上";
-else if (settingsInPool && i == 7) group = "条目配置";
+if (settingsInPool && i == poolRows()[0]) group = "勾选启用，谁有空谁上（已连通的排前面）";
+else if (settingsInPool && i == ROW_EDIT_ENTRY) group = "条目配置";
 else if (settingsInPool && i == 28) group = "数据";
-else if (!settingsInPool && i == 13) group = "阅读";
-else if (!settingsInPool && i == 21) group = "NAS 书库（WebDAV）";
 if (group != null) {
 TextView groupView = tv(group, 16, ACCENT);
 groupView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2489,8 +2579,8 @@ void editSettingField(final int row) {
 final android.widget.EditText input = new android.widget.EditText(this);
 input.setSingleLine(true);
 input.setTextSize(20);
-if (row == 9) input.setText(Config.baseUrl);
-else if (row == 10) input.setText(Config.model);
+if (row == ROW_EDIT_URL) input.setText(Config.baseUrl);
+else if (row == ROW_EDIT_MODEL) input.setText(Config.model);
 else if (row == 21) input.setText(nasHost);
 else if (row == 22) input.setText(nasPath);
 else if (row == 23) input.setText(nasUser);
@@ -2498,7 +2588,7 @@ else if (row == 24) {
 input.setText(nasPass);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-} else if (row == 11) {
+} else if (row == ROW_EDIT_KEY) {
 input.setText(Config.apiKey);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -2509,9 +2599,9 @@ new android.app.AlertDialog.Builder(this)
 .setView(input)
 .setPositiveButton("确定", (d, w) -> {
 String v = input.getText().toString().trim();
-if (row == 9) Config.baseUrl = v;
-else if (row == 10) Config.model = v;
-else if (row == 11) Config.apiKey = v;
+if (row == ROW_EDIT_URL) Config.baseUrl = v;
+else if (row == ROW_EDIT_MODEL) Config.model = v;
+else if (row == ROW_EDIT_KEY) Config.apiKey = v;
 else if (row == 21) nasHost = v;
 else if (row == 22) nasPath = v;
 else if (row == 23) nasUser = v;
@@ -2540,23 +2630,41 @@ if (settingsInStats) {
 if (d > 0) enterStatsSettings();
 } else if (settingsFocus == ROW_POOL_ENTRY) {
 if (d > 0) enterPoolSettings();
+} else if (settingsFocus == ROW_READING_ENTRY) {
+if (d > 0) enterSubPage(1);
+} else if (settingsFocus == ROW_NAS_ENTRY) {
+if (d > 0) enterSubPage(2);
 } else if (settingsFocus >= 0 && settingsFocus < Config.PRESETS.length) {
 boolean on = !Config.isEnabled(settingsFocus, prefs);
 if (!Config.setEnabled(settingsFocus, on, prefs)) {
 toast("模型池至少保留一个");
-} else if (inReader) {
+} else {
+Config.save(prefs);
+Config.applyPreset(settingsFocus, prefs);
+Config.save(prefs);
+if (inReader) {
 refreshAiWindow(false);
 }
+}
 renderSettings();
-} else if (settingsFocus == 7) {
+} else if (settingsFocus == ROW_EDIT_ENTRY) {
 Config.save(prefs);
 int idx = (Config.presetIndex() + d + Config.PRESETS.length) % Config.PRESETS.length;
 Config.applyPreset(idx, prefs);
 Config.save(prefs);
 renderSettings();
-} else if (settingsFocus == 8) {
+} else if (settingsFocus == ROW_EDIT_TYPE) {
 Config.type = Config.isOllama() ? Config.TYPE_OPENAI : Config.TYPE_OLLAMA;
 Config.save(prefs);
+renderSettings();
+} else if (settingsFocus == ROW_EDIT_PRIORITY) {
+int[] levels = {Config.PRIORITY_HIGH, Config.PRIORITY_NORMAL,
+Config.PRIORITY_LOW, Config.PRIORITY_ONLY_PREFETCH};
+int li = 1;
+for (int i = 0; i < levels.length; i++) if (levels[i] == Config.priority) li = i;
+Config.priority = levels[(li + d + levels.length) % levels.length];
+Config.save(prefs);
+if (inReader) refreshAiWindow(false);
 renderSettings();
 } else if (settingsFocus == 13) {
 aiPanelOn = !aiPanelOn;
@@ -2652,11 +2760,19 @@ renderSettings();
 enterStatsSettings();
 } else if (settingsFocus == ROW_POOL_ENTRY) {
 enterPoolSettings();
-} else if ((settingsFocus >= 0 && settingsFocus <= 8) || (settingsFocus >= 13 && settingsFocus <= 20) || settingsFocus == 27) {
+} else if (settingsFocus == ROW_READING_ENTRY) {
+enterSubPage(1);
+} else if (settingsFocus == ROW_NAS_ENTRY) {
+enterSubPage(2);
+} else if ((settingsFocus >= 0 && settingsFocus < Config.PRESETS.length)
+|| settingsFocus == ROW_EDIT_ENTRY || settingsFocus == ROW_EDIT_TYPE
+|| settingsFocus == ROW_EDIT_PRIORITY
+|| (settingsFocus >= 13 && settingsFocus <= 20) || settingsFocus == 27) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-} else if ((settingsFocus >= 9 && settingsFocus <= 11) || (settingsFocus >= 21 && settingsFocus <= 24)) {
+} else if ((settingsFocus >= ROW_EDIT_URL && settingsFocus <= ROW_EDIT_KEY)
+|| (settingsFocus >= 21 && settingsFocus <= 24)) {
 editSettingField(settingsFocus);
-} else if (settingsFocus == 12) {
+} else if (settingsFocus == ROW_EDIT_TEST) {
 toast("正在测试连接…");
 io.execute(() -> {
 String result = OllamaClient.testConnection();
@@ -2673,6 +2789,7 @@ case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
 if (settingsInStats) exitStatsSettings();
 else if (settingsInPool) exitPoolSettings();
+else if (settingsSubPage != 0) exitSubPage();
 else closeSettings(true);
 return true;
 case KeyEvent.KEYCODE_MENU:

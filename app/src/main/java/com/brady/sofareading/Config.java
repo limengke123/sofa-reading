@@ -17,6 +17,24 @@ public final class Config {
     public static final String TYPE_OLLAMA = "ollama";
     public static final String TYPE_OPENAI = "openai";
 
+    // Per-preset priority. HIGH/NORMAL/LOW order both current-sentence
+    // and prefetch assignment (low = only when higher models are busy,
+    // e.g. spare the Mac). ONLY_PREFETCH never takes the current
+    // sentence but is first in line for background prefetch.
+    public static final int PRIORITY_ONLY_PREFETCH = -2;
+    public static final int PRIORITY_LOW = -1;
+    public static final int PRIORITY_NORMAL = 0;
+    public static final int PRIORITY_HIGH = 1;
+
+    public static String priorityLabel(int priority) {
+        switch (priority) {
+            case PRIORITY_HIGH: return "高优先";
+            case PRIORITY_LOW: return "低优先";
+            case PRIORITY_ONLY_PREFETCH: return "仅预取";
+            default: return "普通";
+        }
+    }
+
     // Presets: name, type, baseUrl, default model. All fields remain editable
     // per preset (overrides in prefs: ai_type_/ai_url_/ai_model_/ai_key_<name>).
     public static final String[][] PRESETS = {
@@ -27,6 +45,13 @@ public final class Config {
         {"通义千问", TYPE_OPENAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
         {"OpenAI", TYPE_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"},
         {"Gemini", TYPE_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"},
+        // Zhipu: glm-4.7-flash is the free tier (domestic direct, no card).
+        // Do not rename to glm-5.3-flash / glm-4.7-flashx: those are paid.
+        {"智谱 GLM（免费）", TYPE_OPENAI, "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash"},
+        // ModelScope: daily 魔粒 allowance, charged per call not per token
+        // (Qwen4-35B-A3B = 1/call as of 2026-12). Catalog churns; the model
+        // field stays editable, e.g. deepseek-ai/DeepSeek-V4.1-Flash-1017.
+        {"魔搭 ModelScope（免费）", TYPE_OPENAI, "https://api-inference.modelscope.cn/v1", "Qwen/Qwen4-35B-A3B"},
         {"自定义 OpenAI 兼容", TYPE_OPENAI, "", ""},
     };
 
@@ -36,6 +61,7 @@ public final class Config {
     public static String baseUrl = PRESETS[0][2];
     public static String model = PRESETS[0][3];
     public static String apiKey = "";
+    public static int priority = PRIORITY_NORMAL;
     public static final String KEEP_ALIVE = "30m";
 
     private Config() {}
@@ -52,6 +78,7 @@ public final class Config {
                 .putString("ai_model_" + legacyName, prefs.getString("ai_model", ""))
                 .apply();
         }
+        migratePresetIndices(prefs);
         int editIdx = prefs.getInt("ai_edit_preset", indexOfName(legacyName));
         if (editIdx < 0 || editIdx >= PRESETS.length) editIdx = 0;
         applyPreset(editIdx, prefs);
@@ -65,6 +92,7 @@ public final class Config {
             .putString("ai_url_" + providerName, baseUrl)
             .putString("ai_model_" + providerName, model)
             .putString("ai_key_" + providerName, apiKey)
+            .putInt("ai_priority_" + providerName, priority)
             .putInt("ai_edit_preset", presetIndex())
             // Legacy mirrors, kept so a downgrade still finds its config.
             .putString("ai_provider", providerName)
@@ -92,19 +120,22 @@ public final class Config {
         baseUrl = p.baseUrl;
         model = p.model;
         apiKey = p.apiKey;
+        priority = p.priority;
     }
 
     /** Immutable snapshot of one preset's settings, safe to hand to a
      *  background request while the user edits the live Config. */
     public static final class Provider {
         public final String name, type, baseUrl, model, apiKey;
+        public final int priority;
 
-        Provider(String name, String type, String baseUrl, String model, String apiKey) {
+        Provider(String name, String type, String baseUrl, String model, String apiKey, int priority) {
             this.name = name == null ? "" : name;
             this.type = type == null ? TYPE_OPENAI : type;
             this.baseUrl = baseUrl == null ? "" : baseUrl;
             this.model = model == null ? "" : model;
             this.apiKey = apiKey == null ? "" : apiKey;
+            this.priority = Math.max(PRIORITY_ONLY_PREFETCH, Math.min(PRIORITY_HIGH, priority));
         }
 
         public boolean isOllama() { return TYPE_OLLAMA.equals(type); }
@@ -117,11 +148,12 @@ public final class Config {
         public boolean sameAs(Provider o) {
             return o != null && name.equals(o.name) && type.equals(o.type)
                     && baseUrl.equals(o.baseUrl) && model.equals(o.model)
-                    && apiKey.equals(o.apiKey);
+                    && apiKey.equals(o.apiKey) && priority == o.priority;
         }
         /** Short display name for the pool status line. */
         public String shortName() {
             return name.replace("（免费）", "").replace(" (Mac)", "")
+                    .replace("智谱 GLM", "智谱").replace("魔搭 ModelScope", "魔搭")
                     .replace("自定义 OpenAI 兼容", "自定义");
         }
     }
@@ -134,7 +166,7 @@ public final class Config {
 
     /** Snapshot of the edit target (settings test-connection uses this). */
     public static Provider current() {
-        return new Provider(providerName, type, baseUrl, model, apiKey);
+        return new Provider(providerName, type, baseUrl, model, apiKey, priority);
     }
 
     public static Provider presetProvider(int idx, SharedPreferences prefs) {
@@ -143,7 +175,8 @@ public final class Config {
                 prefs.getString("ai_type_" + p[0], p[1]),
                 prefs.getString("ai_url_" + p[0], p[2]),
                 prefs.getString("ai_model_" + p[0], p[3]),
-                prefs.getString("ai_key_" + p[0], ""));
+                prefs.getString("ai_key_" + p[0], ""),
+                prefs.getInt("ai_priority_" + p[0], PRIORITY_NORMAL));
     }
 
     // ---------- pool membership ----------
@@ -181,6 +214,30 @@ public final class Config {
         }
         prefs.edit().putString("ai_pool", sb.toString()).apply();
         return true;
+    }
+
+    /** v0.13.1 inserted 智谱/魔搭 before 自定义 (old index 6, now 8).
+     *  Pool membership and the edit target persist preset indices, so
+     *  remap stored indices >= 6 once; 0-5 are unchanged. */
+    static void migratePresetIndices(SharedPreferences prefs) {
+        if (prefs.getBoolean("ai_pool_idx_v2", false)) return;
+        SharedPreferences.Editor e = prefs.edit().putBoolean("ai_pool_idx_v2", true);
+        String raw = prefs.getString("ai_pool", null);
+        if (raw != null) {
+            StringBuilder sb = new StringBuilder();
+            for (String part : raw.split(",")) {
+                try {
+                    int i = Integer.parseInt(part.trim());
+                    if (i >= 6) i += 2;
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(i);
+                } catch (Exception ignored) {}
+            }
+            e.putString("ai_pool", sb.toString());
+        }
+        int edit = prefs.getInt("ai_edit_preset", -1);
+        if (edit >= 6) e.putInt("ai_edit_preset", edit + 2);
+        e.apply();
     }
 
     /** First-run pool: the previously selected provider plus its old

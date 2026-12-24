@@ -240,6 +240,15 @@ if (provider.baseUrl.contains("megaseek.dev")) {
 // Scoped to MegaSeek only: other OpenAI-compatible providers may reject
 // or reinterpret this value.
 body.put("reasoning_effort", "none");
+} else if (provider.baseUrl.contains("bigmodel.cn")) {
+// GLM-4.7 thinks by default; reasoning_content is not displayed here,
+// so it only delays the first visible token and eats the max_tokens
+// budget. Documented off switch for the free glm-4.7-flash.
+body.put("thinking", new JSONObject().put("type", "disabled"));
+} else if (provider.baseUrl.contains("modelscope.cn")) {
+// ModelScope Qwen models are hybrid-thinking; same reasoning as above.
+// Top-level enable_thinking is the documented API-Inference switch.
+body.put("enable_thinking", false);
 }
 body.put("messages", messages(paragraph, sentence, title, section, lang));
 HttpURLConnection conn = post("/chat/completions", body, true);
@@ -260,13 +269,15 @@ if (data.equals("[DONE]")) break;
 JSONObject obj = new JSONObject(data);
 JSONArray choices = obj.optJSONArray("choices");
 if (choices == null || choices.length() == 0) continue;
-JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
-if (delta == null) continue;
-String token = delta.optString("content", "");
+JSONObject choice = choices.getJSONObject(0);
+JSONObject delta = choice.optJSONObject("delta");
+String token = delta != null ? delta.optString("content", "") : "";
 if (!token.isEmpty()) {
 full.append(token);
 listener.onToken(full.toString());
 }
+String finish = choice.optString("finish_reason", "");
+if (!finish.isEmpty() && !"null".equals(finish)) break;
 }
 }
 if (!cancelled) listener.onDone(full.toString());
