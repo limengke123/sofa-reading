@@ -111,7 +111,7 @@ lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
 splitLeft = Math.max(46, Math.min(74, prefs.getInt("read_split_left", 58)));
 tab = prefs.getInt("read_ai_tab", 0) == 1 ? 1 : 0;
 prefetchDepth = prefs.getInt("read_prefetch_depth", 4);
-if (prefetchDepth != 0 && prefetchDepth != 2 && prefetchDepth != 4 && prefetchDepth != 6) prefetchDepth = 4;
+if (prefetchDepth != 0 && prefetchDepth != 2 && prefetchDepth != 4 && prefetchDepth != 6 && prefetchDepth != 8) prefetchDepth = 4;
 langMode = prefs.getString("read_lang_mode", "auto");
 fontFamily = prefs.getString("read_font_family", "serif");
 applyTheme();
@@ -223,6 +223,7 @@ LinearLayout footerBar;
 LoadingView loadingView;
 ScrollView paraScroll, rightScroll;
 TextView[] tabViews = new TextView[2];
+TextView poolStatus;
 static final String[] TABS = {"拆解", "翻译·扩展"};
 
 boolean inReader = false;
@@ -454,6 +455,11 @@ tabViews[i].setGravity(Gravity.CENTER);
 tabViews[i].setPadding(dp(18), dp(8), dp(18), dp(8));
 tabs.addView(tabViews[i]);
 }
+View tabSpacer = new View(this);
+tabs.addView(tabSpacer, lp(0, 1, 1));
+poolStatus = tv("", 13, DIM);
+poolStatus.setSingleLine(true);
+tabs.addView(poolStatus);
 right.addView(tabs);
 loadingView = new LoadingView(this);
 loadingView.setVisibility(View.GONE);
@@ -900,6 +906,7 @@ if (tlp!= null) tlp.rightMargin = dp(10);
 }
 rightText.setText(renderMarkdown(sectionOf(currentExplanation, tab)));
 // no auto-scroll: keep wherever the user left it (top on sentence change)
+updatePoolStatus();
 }
 
 String sectionOf(String full, int which) {
@@ -1045,23 +1052,33 @@ i++;
 }
 }
 
-// ---------- explanation flow: dual-lane prefetch ----------
-// The current sentence runs on the primary provider. The next
-// prefetchDepth sentences are split between the primary and secondary
-// lanes (local Ollama + cloud): whichever lane frees first takes the next
-// uncached sentence, so the faster lane naturally does more. The cache
-// stays model-agnostic. Prefetch failures are silent and fail over to the
-// other lane; only a current sentence failing on both lanes shows an error.
+// ---------- explanation flow: model-pool task queue ----------
+// The user checks any subset of models into a pool. Work is a queue:
+// the current sentence first, then the next prefetchDepth uncached
+// sentences in reading order. Whichever pooled model is free takes the
+// next task — no primary/secondary, no preemption: a queued current
+// sentence waits for the first model to finish (the current sentence
+// goes to the fastest free model by recent average latency; prefetch
+// prefers the slowest free model, keeping fast ones available).
+// Jobs that fall out of the window (user flipped past / jumped away,
+// provider unchecked or edited, language changed) are cancelled and the
+// model returns to the pool. Failures cool that model down and the task
+// goes back to the queue for another model; the current sentence only
+// shows an error after every pooled model has failed it once. The cache
+// stays model-agnostic.
 static class AiJob {
 String artId; int p, s; String key; String lang;
-boolean current; boolean failoverTried; boolean primaryLane;
+boolean current;
 Config.Provider provider; OllamaClient client;
 volatile boolean cancelled; volatile String partial = ""; long lastUi = 0;
+long startedAt = 0;
 }
 final Object aiLock = new Object();
-final ExecutorService aiExec = Executors.newFixedThreadPool(4);
-AiJob primaryJob, secondaryJob;
-long primaryDownUntil = 0, secondaryDownUntil = 0;
+final ExecutorService aiExec = Executors.newFixedThreadPool(7);
+final List<AiJob> aiJobs = new ArrayList<>(); // running jobs, one per model
+final Map<String, Long> providerDownUntil = new HashMap<>();
+final Map<String, Long> providerAvgMs = new HashMap<>();
+final Map<String, Integer> currentFailures = new HashMap<>();
 boolean aiRetryScheduled = false;
 String failedCurrentKey = ""; long failedCurrentAt = 0;
 final Map<String, Integer> prefetchAttempts = new HashMap<>();
@@ -1071,22 +1088,60 @@ void cancelJobLocked(AiJob job) {
 if (job == null) return;
 job.cancelled = true;
 if (job.client != null) job.client.cancel();
-if (primaryJob == job) primaryJob = null;
-if (secondaryJob == job) secondaryJob = null;
+aiJobs.remove(job);
 }
 void cancelAllAi() {
-synchronized (aiLock) { cancelJobLocked(primaryJob); cancelJobLocked(secondaryJob); }
+synchronized (aiLock) {
+for (AiJob job : new ArrayList<>(aiJobs)) cancelJobLocked(job);
+}
+updatePoolStatus();
+}
+void cancelPrefetchJobs() {
+synchronized (aiLock) {
+for (AiJob job : new ArrayList<>(aiJobs)) if (!job.current) cancelJobLocked(job);
+}
+updatePoolStatus();
 }
 AiJob jobForLocked(int p, int s) {
-if (primaryJob != null && primaryJob.p == p && primaryJob.s == s
-&& art != null && primaryJob.artId.equals(art.id)) return primaryJob;
-if (secondaryJob != null && secondaryJob.p == p && secondaryJob.s == s
-&& art != null && secondaryJob.artId.equals(art.id)) return secondaryJob;
+for (AiJob job : aiJobs) {
+if (job.p == p && job.s == s && art != null && job.artId.equals(art.id)) return job;
+}
 return null;
+}
+boolean providerBusyLocked(String name) {
+for (AiJob job : aiJobs) if (job.provider.name.equals(name)) return true;
+return false;
+}
+long avgMs(Config.Provider provider) {
+Long avg = providerAvgMs.get(provider.name);
+return avg != null ? avg : 15000;
 }
 boolean isCurrentPos(AiJob job) {
 return inReader && art != null && job.artId.equals(art.id)
 && job.p == para && job.s == sent;
+}
+
+void updatePoolStatus() {
+if (poolStatus == null) return;
+String text = "";
+synchronized (aiLock) {
+AiJob cur = null;
+int prefetchRunning = 0;
+for (AiJob job : aiJobs) {
+if (isCurrentPos(job)) cur = job;
+else if (art != null && job.artId.equals(art.id)) prefetchRunning++;
+}
+if (cur != null) {
+text = cur.provider.shortName() + " 生成中";
+} else if (inReader && aiPanelOn && !readerFullscreen && art != null
+&& cachedExplanation(para, sent) == null) {
+text = aiJobs.isEmpty() ? "排队中" : "排队中 · " + aiJobs.size() + " 个模型忙";
+}
+if (prefetchRunning > 0) {
+text += (text.isEmpty() ? "" : " · ") + "预取 " + prefetchRunning;
+}
+}
+poolStatus.setText(text);
 }
 
 void scheduleExplain() {
@@ -1106,14 +1161,15 @@ renderTabs();
 return;
 }
 final int gen = ++generation;
-// Arriving on a sentence is a user action: clear the auto-retry guard so
-// a sentence that failed on both lanes gets a fresh attempt on return.
+// Arriving on a sentence is a user action: clear the failure guards so
+// a sentence that failed on every model gets a fresh attempt on return.
 synchronized (aiLock) {
 if (cacheKey(para, sent).equals(failedCurrentKey)) failedCurrentKey = "";
+currentFailures.remove(cacheKey(para, sent));
 }
 // Cache first, synchronously: returning to an explained sentence shows it
-// immediately, never a loading skeleton. A prefetched-in-flight sentence
-// shows its partial text instead.
+// immediately, never a loading skeleton. An in-flight sentence shows its
+// partial text instead.
 String cached = cachedExplanation(para, sent);
 if (cached != null) {
 currentExplanation = cached;
@@ -1127,16 +1183,17 @@ explanationDone = false;
 setLoading(true);
 }
 renderTabs();
-// Debounce the window rebuild: flipping fast does not start or cancel
-// requests for every sentence passed; the settled position reconciles
-// both lanes (keeps in-window jobs, cancels the rest, fills free lanes).
+// Debounce the queue rebuild: flipping fast does not start or cancel
+// requests for every sentence passed; the settled position rebuilds the
+// queue (keeps in-window jobs, cancels the rest, free models pull work).
 ui.postDelayed(() -> { if (gen == generation && inReader) refreshAiWindow(false); }, 350);
 }
 
 void regenerateExplain() {
 if (!aiPanelOn) { toast("AI 面板已关闭"); return; }
-if (!Config.current().usable() && Config.secondary(prefs) == null) {
-toast("还没配置 AI 地址"); return;
+if (Config.pool(prefs).isEmpty()) {
+toast("模型池里没有可用模型（检查勾选和 Key）");
+return;
 }
 rightManuallyScrolled = false;
 if (rightScroll != null) rightScroll.scrollTo(0, 0);
@@ -1144,6 +1201,7 @@ generation++;
 synchronized (aiLock) {
 failedCurrentKey = "";
 prefetchAttempts.remove(cacheKey(para, sent));
+currentFailures.remove(cacheKey(para, sent));
 }
 currentExplanation = "";
 explanationDone = false;
@@ -1156,99 +1214,95 @@ refreshAiWindow(true);
 void refreshAiWindow(boolean forceCurrent) {
 synchronized (aiLock) {
 if (!inReader || !aiPanelOn || readerFullscreen || art == null) return;
-Config.Provider primary = Config.current();
-Config.Provider secondary = prefetchDepth > 0 ? Config.secondary(prefs) : null;
-if (secondary != null && secondary.sameAs(primary)) secondary = null;
-if (!primary.usable() && secondary != null && secondary.usable()) {
-primary = secondary; secondary = null;
-}
-if (!primary.usable()) {
-cancelJobLocked(primaryJob); cancelJobLocked(secondaryJob);
+List<Config.Provider> pool = Config.pool(prefs);
+if (pool.isEmpty()) {
+for (AiJob job : new ArrayList<>(aiJobs)) cancelJobLocked(job);
 if (cachedExplanation(para, sent) == null) {
 String sample = samples.get(art.id + "|" + para + ":" + sent);
 currentExplanation = sample != null ? sample
-: "\u3010拆解\u3011\n还没配置 AI 地址。按遥控器菜单键打开设置，选本地 Ollama 或云模型。";
+: "\u3010拆解\u3011\n模型池里没有可用模型。按遥控器菜单键打开设置，勾选模型并填好 Key。";
 explanationDone = sample != null;
 setLoading(false);
 renderTabs();
 }
+updatePoolStatus();
 return;
 }
 if (forceCurrent) failedCurrentKey = "";
-// Desired work: current sentence first, then the next prefetchDepth
-// uncached sentences within a lookahead of 8 (cached ones are skipped).
-List<int[]> desired = new ArrayList<>();
+// Task queue: current sentence first, then the next prefetchDepth
+// uncached sentences (cached ones are skipped).
+List<int[]> queue = new ArrayList<>();
 boolean currentCached = !forceCurrent && cachedExplanation(para, sent) != null;
 boolean currentFailed = !forceCurrent
 && cacheKey(para, sent).equals(failedCurrentKey)
 && System.currentTimeMillis() - failedCurrentAt < 60000;
-if (!currentCached && !currentFailed) desired.add(new int[]{para, sent, 1});
+if (!currentCached && !currentFailed) queue.add(new int[]{para, sent, 1});
 if (prefetchDepth > 0) {
 int found = 0, p = para, s = sent;
-for (int step = 0; step < 8 && found < prefetchDepth; step++) {
+int lookahead = Math.max(8, prefetchDepth + 4);
+for (int step = 0; step < lookahead && found < prefetchDepth; step++) {
 if (s + 1 < art.paras.get(p).sentences.size()) s++;
 else if (p + 1 < art.paras.size()) { p++; s = 0; }
 else break;
 if (cachedExplanation(p, s) != null) continue;
 Integer att = prefetchAttempts.get(cacheKey(p, s));
 if (att != null && att >= 2) continue;
-desired.add(new int[]{p, s, 0});
+queue.add(new int[]{p, s, 0});
 found++;
 }
 }
-// Cancel in-flight jobs that fell out of the window, belong to another
-// article, run on a stale provider config, or are being regenerated.
-AiJob[] lanes = {primaryJob, secondaryJob};
-for (AiJob job : lanes) {
-if (job == null) continue;
+// Cancel running jobs that fell out of the queue, belong to another
+// article, run on a model since unchecked/edited, use a stale language,
+// or are being regenerated. In-queue jobs are never preempted.
+for (AiJob job : new ArrayList<>(aiJobs)) {
 boolean keep = false;
-for (int[] d : desired) {
+for (int[] d : queue) {
 if (job.artId.equals(art.id) && job.p == d[0] && job.s == d[1]) keep = true;
 }
-Config.Provider laneProvider = job.primaryLane ? primary : secondary;
-if (laneProvider == null || !job.provider.sameAs(laneProvider)) keep = false;
+boolean providerInPool = false;
+for (Config.Provider provider : pool) {
+if (job.provider.sameAs(provider)) providerInPool = true;
+}
+if (!providerInPool) keep = false;
 if (!effectiveLang().equals(job.lang)) keep = false;
 if (forceCurrent && job.artId.equals(art.id) && job.p == para && job.s == sent) keep = false;
 if (!keep) cancelJobLocked(job);
 else job.current = (job.p == para && job.s == sent);
 }
+// Free models pull from the queue in order. The current sentence goes
+// to the fastest free model; prefetch takes the slowest free model so
+// a fast one stays available for the next flip. If every model is busy
+// the task simply waits in the queue — nothing is preempted.
 long now = System.currentTimeMillis();
-// Current sentence first, on the primary lane: preempt its prefetch job
-// if needed. Only if the primary lane is down does the secondary take it.
-for (int[] d : desired) {
-if (d[2] != 1 || jobForLocked(d[0], d[1]) != null) continue;
-if (now >= primaryDownUntil) {
-if (primaryJob != null) cancelJobLocked(primaryJob);
-startJobLocked(d, primary, true, false);
-} else if (secondary != null && now >= secondaryDownUntil) {
-if (secondaryJob != null) cancelJobLocked(secondaryJob);
-startJobLocked(d, secondary, false, true);
+for (int[] d : queue) {
+if (jobForLocked(d[0], d[1]) != null) continue;
+Config.Provider chosen = null;
+for (Config.Provider provider : pool) {
+if (providerBusyLocked(provider.name)) continue;
+Long down = providerDownUntil.get(provider.name);
+if (down != null && down > now) continue;
+if (chosen == null) { chosen = provider; continue; }
+if (d[2] == 1 ? avgMs(provider) < avgMs(chosen)
+: avgMs(provider) > avgMs(chosen)) chosen = provider;
 }
+if (chosen == null) break;
+startJobLocked(d, chosen);
 }
-// Prefetch targets in order, secondary lane first so the primary stays
-// free for the current sentence; after that, whichever lane frees first
-// picks up the next target on its completion refresh.
-for (int[] d : desired) {
-if (d[2] != 0 || jobForLocked(d[0], d[1]) != null) continue;
-if (secondary != null && secondaryJob == null && now >= secondaryDownUntil) {
-startJobLocked(d, secondary, false, false);
-} else if (primaryJob == null && now >= primaryDownUntil) {
-startJobLocked(d, primary, true, false);
-}
-}
-// Desired work left unassigned only because a lane is cooling down:
-// wake up when it recovers, in case the user is still sitting here.
+// Tasks left queued only because every free model is cooling down:
+// wake up when the first one recovers, in case the user is still here.
 boolean unassigned = false;
-for (int[] d : desired) if (jobForLocked(d[0], d[1]) == null) unassigned = true;
+for (int[] d : queue) if (jobForLocked(d[0], d[1]) == null) unassigned = true;
 if (unassigned && !aiRetryScheduled) {
 long wake = Long.MAX_VALUE;
-if (primaryJob == null && primaryDownUntil > now) wake = Math.min(wake, primaryDownUntil);
-if (secondary != null && secondaryJob == null && secondaryDownUntil > now) {
-wake = Math.min(wake, secondaryDownUntil);
+for (Config.Provider provider : pool) {
+Long down = providerDownUntil.get(provider.name);
+if (down != null && down > now && !providerBusyLocked(provider.name)) {
+wake = Math.min(wake, down);
+}
 }
 if (wake != Long.MAX_VALUE) {
 aiRetryScheduled = true;
-long delay = Math.max(1000, Math.min(65000, wake - now + 200));
+long delay = Math.max(1000, Math.min(125000, wake - now + 200));
 ui.postDelayed(() -> {
 synchronized (aiLock) { aiRetryScheduled = false; }
 refreshAiWindow(false);
@@ -1256,15 +1310,17 @@ refreshAiWindow(false);
 }
 }
 }
+updatePoolStatus();
 }
 
-void startJobLocked(int[] d, Config.Provider provider, boolean primaryLane, boolean failoverTried) {
+void startJobLocked(int[] d, Config.Provider provider) {
 AiJob job = new AiJob();
 job.artId = art.id; job.p = d[0]; job.s = d[1]; job.key = cacheKey(d[0], d[1]);
-job.current = d[2] == 1; job.primaryLane = primaryLane; job.lang = effectiveLang();
-job.provider = provider; job.failoverTried = failoverTried;
+job.current = d[2] == 1; job.lang = effectiveLang();
+job.provider = provider;
 job.client = new OllamaClient(provider);
-if (primaryLane) primaryJob = job; else secondaryJob = job;
+job.startedAt = System.currentTimeMillis();
+aiJobs.add(job);
 Para paraObj = art.paras.get(job.p);
 String pText = paraObj.text, sentence = paraObj.sentences.get(job.s);
 String title = art.title, section = paraObj.section;
@@ -1291,10 +1347,14 @@ return;
 }
 cache.put(job.key, full);
 synchronized (aiLock) {
-if (primaryJob == job) primaryJob = null;
-if (secondaryJob == job) secondaryJob = null;
+aiJobs.remove(job);
 prefetchAttempts.remove(job.key);
+currentFailures.remove(job.key);
 if (job.key.equals(failedCurrentKey)) failedCurrentKey = "";
+long dur = System.currentTimeMillis() - job.startedAt;
+Long avg = providerAvgMs.get(job.provider.name);
+providerAvgMs.put(job.provider.name,
+avg == null ? dur : Math.round(avg * 0.6 + dur * 0.4));
 }
 ui.post(() -> {
 if (isCurrentPos(job) && !readerFullscreen) {
@@ -1309,45 +1369,37 @@ public void onError(String message) { handleJobError(job, message); }
 }
 
 void handleJobError(AiJob job, String message) {
-boolean failover = false;
+boolean finalFailure = false;
 synchronized (aiLock) {
-if (primaryJob == job) primaryJob = null;
-if (secondaryJob == job) secondaryJob = null;
+aiJobs.remove(job);
 if (job.cancelled) return;
-// Cool the failing lane down: rate limits and bad keys longer than a
-// plain connect failure (e.g. the Mac being asleep).
+// Cool the failing model down: rate limits and bad keys longer than a
+// plain connect failure (e.g. the Mac being asleep). The task returns
+// to the queue and another free model picks it up on refresh.
 long now = System.currentTimeMillis();
 long down = message.contains("429") ? 60000
 : (message.contains("401") || message.contains("403")) ? 120000 : 20000;
-if (job.primaryLane) primaryDownUntil = now + down;
-else secondaryDownUntil = now + down;
+providerDownUntil.put(job.provider.name, now + down);
 if (!job.current) {
 Integer att = prefetchAttempts.get(job.key);
 prefetchAttempts.put(job.key, att == null ? 1 : att + 1);
-} else if (!job.failoverTried && inReader && art != null
-&& job.artId.equals(art.id) && job.p == para && job.s == sent) {
-// Current sentence: try the other lane once before showing an error.
-Config.Provider primary = Config.current();
-Config.Provider secondary = prefetchDepth > 0 ? Config.secondary(prefs) : null;
-if (secondary != null && secondary.sameAs(primary)) secondary = null;
-Config.Provider other = job.primaryLane ? secondary : primary;
-boolean otherPrimary = !job.primaryLane;
-AiJob otherJob = otherPrimary ? primaryJob : secondaryJob;
-if (other != null && other.usable() && !other.sameAs(job.provider)
-&& (otherJob == null || !otherJob.current)) {
-if (otherJob != null) cancelJobLocked(otherJob);
-startJobLocked(new int[]{job.p, job.s, 1}, other, otherPrimary, true);
-failover = true;
-}
-}
-if (job.current && !failover) {
+} else if (inReader && art != null && job.artId.equals(art.id)
+&& job.p == para && job.s == sent) {
+// Current sentence: only give up after every pooled model failed it.
+Integer fails = currentFailures.get(job.key);
+int n = (fails == null ? 0 : fails) + 1;
+currentFailures.put(job.key, n);
+if (n >= Math.max(1, Config.pool(prefs).size())) {
+finalFailure = true;
 failedCurrentKey = job.key;
-failedCurrentAt = System.currentTimeMillis();
+failedCurrentAt = now;
+currentFailures.remove(job.key);
 }
 }
-final boolean didFailover = failover;
+}
+final boolean didFinalFailure = finalFailure;
 ui.post(() -> {
-if (job.current && !didFailover && isCurrentPos(job) && !readerFullscreen) {
+if (didFinalFailure && isCurrentPos(job) && !readerFullscreen) {
 setLoading(false);
 toast(message);
 String sample = samples.get(job.artId + "|" + job.p + ":" + job.s);
@@ -1583,30 +1635,46 @@ ui.post(() -> toast("打开失败：" + e.getMessage()));
 }
 
 // ---------- settings ----------
-static final String[] SETTING_LABELS = {"Provider", "接口类型", "Base URL", "模型", "API Key", "测试连接", "AI 右侧面板", "文字大小", "字体", "主题", "行距", "分屏比例", "双路预取", "精读语言", "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
+static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
+"编辑条目", "接口类型", "Base URL", "模型", "API Key", "测试连接",
+"AI 右侧面板", "文字大小", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
+"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
+
+String settingLabel(int row) {
+if (row < Config.PRESETS.length) {
+return (Config.isEnabled(row, prefs) ? "✓ " : "○ ") + Config.PRESETS[row][0];
+}
+return SETTING_LABELS[row];
+}
 
 String settingValue(int row) {
+if (row < Config.PRESETS.length) {
+Config.Provider provider = Config.presetProvider(row, prefs);
+if (!provider.usable()) return "未配置";
+if (!provider.ready()) return provider.model + " · 未填 Key";
+return provider.model;
+}
 switch (row) {
-case 0: return "‹ " + Config.providerName + " ›";
-case 1: return "‹ " + (Config.isOllama() ? "Ollama" : "OpenAI 兼容") + " ›";
-case 2: return Config.baseUrl.isEmpty() ? "（未填）" : Config.baseUrl;
-case 3: return Config.model.isEmpty() ? "（未填）" : Config.model;
-case 4: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
+case 7: return "‹ " + Config.providerName + " ›";
+case 8: return "‹ " + (Config.isOllama() ? "Ollama" : "OpenAI 兼容") + " ›";
+case 9: return Config.baseUrl.isEmpty() ? "（未填）" : Config.baseUrl;
+case 10: return Config.model.isEmpty() ? "（未填）" : Config.model;
+case 11: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
 : "••••••••" + Config.apiKey.substring(Math.max(0, Config.apiKey.length() - 4));
-case 5: return "OK 测试当前配置";
-case 6: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
-case 7: return "‹ " + fontSize + " ›";
-case 8: return "‹ " + ("sans".equals(fontFamily) ? "无衬线 Atkinson" : "system".equals(fontFamily) ? "系统字体" : "衬线 Literata") + " ›";
-case 9: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
-case 10: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
-case 11: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
-case 12: return "‹ " + (prefetchDepth == 0 ? "关" : "开 · 后" + prefetchDepth + "句") + " ›";
-case 13: return "‹ " + langSettingLabel() + " ›";
-case 14: return nasHost;
-case 15: return nasPath;
-case 16: return nasUser.isEmpty() ? "（未填）" : nasUser;
-case 17: return nasPass.isEmpty() ? "（未填）" : "••••••••";
-case 18: return "OK 扫描";
+case 12: return "OK 测试编辑条目";
+case 13: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
+case 14: return "‹ " + fontSize + " ›";
+case 15: return "‹ " + ("sans".equals(fontFamily) ? "无衬线 Atkinson" : "system".equals(fontFamily) ? "系统字体" : "衬线 Literata") + " ›";
+case 16: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
+case 17: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
+case 18: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
+case 19: return "‹ " + (prefetchDepth == 0 ? "关" : "开 · 后" + prefetchDepth + "句") + " ›";
+case 20: return "‹ " + langSettingLabel() + " ›";
+case 21: return nasHost;
+case 22: return nasPath;
+case 23: return nasUser.isEmpty() ? "（未填）" : nasUser;
+case 24: return nasPass.isEmpty() ? "（未填）" : "••••••••";
+case 25: return "OK 扫描";
 default: return "OK 保存";
 }
 }
@@ -1634,7 +1702,17 @@ settingsView.setVisibility(View.GONE);
 if (save) {
 Config.save(prefs);
 saveNasPrefs();
-toast("AI 设置已保存：" + Config.providerName + " / " + Config.model);
+java.util.List<Config.Provider> pool = Config.pool(prefs);
+if (pool.isEmpty()) {
+toast("AI 设置已保存，但模型池里没有可用模型（检查勾选和 Key）");
+} else {
+StringBuilder names = new StringBuilder();
+for (Config.Provider provider : pool) {
+if (names.length() > 0) names.append("、");
+names.append(provider.shortName());
+}
+toast("AI 设置已保存，模型池：" + names);
+}
 if (inReader) scheduleExplain();
 }
 }
@@ -1642,8 +1720,8 @@ if (inReader) scheduleExplain();
 void renderSettings() {
 settingsRows.removeAllViews();
 for (int i = 0; i < SETTING_LABELS.length; i++) {
-if (i == 0 || i == 6 || i == 14) {
-TextView group = tv(i == 0 ? "AI Provider" : i == 6 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
+if (i == 0 || i == 13 || i == 21) {
+TextView group = tv(i == 0 ? "AI 模型池（勾选启用，谁有空谁上）" : i == 13 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
 group.setTypeface(Typeface.DEFAULT_BOLD);
 group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
 settingsRows.addView(group);
@@ -1657,7 +1735,7 @@ LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
 ViewGroup.LayoutParams.WRAP_CONTENT, 0);
 rlp.bottomMargin = dp(8);
 row.setLayoutParams(rlp);
-TextView label = tv(SETTING_LABELS[i], 19, i == settingsFocus ? TEXT : MUTED);
+TextView label = tv(settingLabel(i), 19, i == settingsFocus ? TEXT : MUTED);
 row.addView(label, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 TextView value = tv(settingValue(i), 17, i == settingsFocus ? ACCENT : TEXT);
 value.setSingleLine(true);
@@ -1671,7 +1749,7 @@ row.addView(value, vlp);
 settingsRows.addView(row);
 }
 settingsScroll.post(() -> {
-int childIdx = settingsFocus + (settingsFocus >= 14 ? 3 : settingsFocus >= 6 ? 2 : 1);
+int childIdx = settingsFocus + (settingsFocus >= 21 ? 3 : settingsFocus >= 13 ? 2 : 1);
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
 int y = row.getTop() - dp(120);
@@ -1684,34 +1762,36 @@ void editSettingField(final int row) {
 final android.widget.EditText input = new android.widget.EditText(this);
 input.setSingleLine(true);
 input.setTextSize(20);
-if (row == 2) input.setText(Config.baseUrl);
-else if (row == 3) input.setText(Config.model);
-else if (row == 14) input.setText(nasHost);
-else if (row == 15) input.setText(nasPath);
-else if (row == 16) input.setText(nasUser);
-else if (row == 17) {
+if (row == 9) input.setText(Config.baseUrl);
+else if (row == 10) input.setText(Config.model);
+else if (row == 21) input.setText(nasHost);
+else if (row == 22) input.setText(nasPath);
+else if (row == 23) input.setText(nasUser);
+else if (row == 24) {
 input.setText(nasPass);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-} else if (row == 4) {
+} else if (row == 11) {
 input.setText(Config.apiKey);
 input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
 }
 input.setSelection(input.getText().length());
 new android.app.AlertDialog.Builder(this)
-.setTitle(SETTING_LABELS[row])
+.setTitle(settingLabel(row))
 .setView(input)
 .setPositiveButton("确定", (d, w) -> {
 String v = input.getText().toString().trim();
-if (row == 2) Config.baseUrl = v;
-else if (row == 3) Config.model = v;
-else if (row == 4) Config.apiKey = v;
-else if (row == 14) nasHost = v;
-else if (row == 15) nasPath = v;
-else if (row == 16) nasUser = v;
-else if (row == 17) nasPass = v;
+if (row == 9) Config.baseUrl = v;
+else if (row == 10) Config.model = v;
+else if (row == 11) Config.apiKey = v;
+else if (row == 21) nasHost = v;
+else if (row == 22) nasPath = v;
+else if (row == 23) nasUser = v;
+else if (row == 24) nasPass = v;
+Config.save(prefs);
 saveNasPrefs();
+if (inReader) refreshAiWindow(false);
 renderSettings();
 })
 .setNegativeButton("取消", null)
@@ -1729,14 +1809,25 @@ renderSettings(); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT:
 case KeyEvent.KEYCODE_DPAD_RIGHT: {
 int d = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
-if (settingsFocus == 0) {
+if (settingsFocus < Config.PRESETS.length) {
+boolean on = !Config.isEnabled(settingsFocus, prefs);
+if (!Config.setEnabled(settingsFocus, on, prefs)) {
+toast("模型池至少保留一个");
+} else if (inReader) {
+refreshAiWindow(false);
+}
+renderSettings();
+} else if (settingsFocus == 7) {
+Config.save(prefs);
 int idx = (Config.presetIndex() + d + Config.PRESETS.length) % Config.PRESETS.length;
 Config.applyPreset(idx, prefs);
+Config.save(prefs);
 renderSettings();
-} else if (settingsFocus == 1) {
+} else if (settingsFocus == 8) {
 Config.type = Config.isOllama() ? Config.TYPE_OPENAI : Config.TYPE_OLLAMA;
+Config.save(prefs);
 renderSettings();
-} else if (settingsFocus == 6) {
+} else if (settingsFocus == 13) {
 aiPanelOn = !aiPanelOn;
 saveReadingPrefs();
 if (!aiPanelOn) { focusRight = false; if (aiFullscreen) { aiFullscreen = false; if (leftPane != null) leftPane.setVisibility(View.VISIBLE); if (dividerView != null) dividerView.setVisibility(View.VISIBLE); if (rightPane != null) rightPane.setPadding(dp(28), dp(10), 0, 0); } }
@@ -1744,13 +1835,13 @@ if (rightPane != null) rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.G
 renderFocus();
 if (!aiPanelOn) cancelAllAi();
 renderSettings();
-} else if (settingsFocus == 7) {
+} else if (settingsFocus == 14) {
 fontSize = Math.max(19, Math.min(34, fontSize + d * 2));
 saveReadingPrefs();
 paraText.setTextSize(fontSize);
 rightText.setTextSize(Math.max(16, fontSize - 6));
 renderSettings();
-} else if (settingsFocus == 8) {
+} else if (settingsFocus == 15) {
 String[] fonts = {"serif", "sans", "system"};
 int fidx = 0;
 for (int i = 0; i < fonts.length; i++) if (fonts[i].equals(fontFamily)) fidx = i;
@@ -1759,18 +1850,18 @@ saveReadingPrefs();
 paraText.setTypeface(readingTypeface());
 if (inReader && art != null) renderPara(false); else renderShelf();
 renderSettings();
-} else if (settingsFocus == 9) {
+} else if (settingsFocus == 16) {
 lightTheme = !lightTheme;
 saveReadingPrefs();
 applyTheme();
 rebuildUi();
-} else if (settingsFocus == 10) {
+} else if (settingsFocus == 17) {
 lineSpacing = Math.max(1.25f, Math.min(2.0f, lineSpacing + d * 0.15f));
 saveReadingPrefs();
 paraText.setLineSpacing(0, lineSpacing);
 rightText.setLineSpacing(0, lineSpacing);
 renderSettings();
-} else if (settingsFocus == 11) {
+} else if (settingsFocus == 18) {
 splitLeft = Math.max(46, Math.min(74, splitLeft + d * 2));
 saveReadingPrefs();
 if (leftPane != null && rightPane != null) {
@@ -1780,7 +1871,7 @@ leftPane.requestLayout();
 rightPane.requestLayout();
 }
 renderSettings();
-} else if (settingsFocus == 13) {
+} else if (settingsFocus == 20) {
 // In the reader this sets a per-book override (remembered for this
 // book); on the shelf it sets the global mode. Auto clears the override.
 String[] modes = {"auto", "en", "fr", "es", "de", "it", "ja", "zh"};
@@ -1801,17 +1892,14 @@ langMode = next;
 saveReadingPrefs();
 }
 renderSettings();
-} else if (settingsFocus == 12) {
-int[] depths = {0, 2, 4, 6};
+} else if (settingsFocus == 19) {
+int[] depths = {0, 2, 4, 6, 8};
 int idx = 0;
 for (int i = 0; i < depths.length; i++) if (depths[i] == prefetchDepth) idx = i;
 prefetchDepth = depths[(idx + d + depths.length) % depths.length];
 saveReadingPrefs();
 if (prefetchDepth == 0) {
-synchronized (aiLock) {
-if (primaryJob != null && !primaryJob.current) cancelJobLocked(primaryJob);
-if (secondaryJob != null && !secondaryJob.current) cancelJobLocked(secondaryJob);
-}
+cancelPrefetchJobs();
 } else if (inReader) {
 refreshAiWindow(false);
 }
@@ -1821,20 +1909,20 @@ return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus == 0 || settingsFocus == 1 || (settingsFocus >= 6 && settingsFocus <= 13)) {
+if (settingsFocus <= 8 || (settingsFocus >= 13 && settingsFocus <= 20)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
-} else if ((settingsFocus >= 2 && settingsFocus <= 4) || (settingsFocus >= 14 && settingsFocus <= 17)) {
+} else if ((settingsFocus >= 9 && settingsFocus <= 11) || (settingsFocus >= 21 && settingsFocus <= 24)) {
 editSettingField(settingsFocus);
-} else if (settingsFocus == 5) {
+} else if (settingsFocus == 12) {
 toast("正在测试连接…");
 io.execute(() -> {
 String result = OllamaClient.testConnection();
 ui.post(() -> toast(result));
 });
-} else if (settingsFocus == 18) {
+} else if (settingsFocus == 25) {
 saveNasPrefs();
 scanNas(true);
-} else if (settingsFocus == 19) {
+} else if (settingsFocus == 26) {
 closeSettings(true);
 }
 return true;

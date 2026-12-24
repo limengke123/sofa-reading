@@ -2,12 +2,23 @@ package com.brady.sofareading;
 
 import android.content.SharedPreferences;
 
-/** AI provider configuration: baked-in local default, editable in-app (menu key). */
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeSet;
+
+/**
+ * AI model pool configuration. Each preset (local Ollama, MegaSeek, ...)
+ * keeps its own type/baseUrl/model/key overrides; the user checks any
+ * subset into the pool and the scheduler hands queued sentences to
+ * whichever pooled model is free. No primary/secondary distinction.
+ * The static fields hold the preset currently being edited in settings.
+ */
 public final class Config {
     public static final String TYPE_OLLAMA = "ollama";
     public static final String TYPE_OPENAI = "openai";
 
-    // Presets: name, type, baseUrl, default model. All fields remain editable.
+    // Presets: name, type, baseUrl, default model. All fields remain editable
+    // per preset (overrides in prefs: ai_type_/ai_url_/ai_model_/ai_key_<name>).
     public static final String[][] PRESETS = {
         {"本地 Ollama (Mac)", TYPE_OLLAMA, "http://192.168.6.105:11434", "gemma4:e4b-mlx"},
         // MegaSeek: third-party free lane, key entered on the TV only, never in code.
@@ -19,6 +30,7 @@ public final class Config {
         {"自定义 OpenAI 兼容", TYPE_OPENAI, "", ""},
     };
 
+    // Edit-target preset shown in the settings editor rows.
     public static String providerName = PRESETS[0][0];
     public static String type = PRESETS[0][1];
     public static String baseUrl = PRESETS[0][2];
@@ -31,40 +43,58 @@ public final class Config {
     public static boolean isOllama() { return TYPE_OLLAMA.equals(type); }
 
     public static void load(SharedPreferences prefs) {
-        providerName = prefs.getString("ai_provider", providerName);
-        type = prefs.getString("ai_type", type);
-        baseUrl = prefs.getString("ai_base_url", baseUrl);
-        model = prefs.getString("ai_model", model);
-        apiKey = prefs.getString("ai_key_" + providerName, "");
+        // Migrate pre-pool single-provider settings into per-preset overrides.
+        String legacyName = prefs.getString("ai_provider", PRESETS[0][0]);
+        if (!prefs.contains("ai_url_" + legacyName) && prefs.contains("ai_base_url")) {
+            prefs.edit()
+                .putString("ai_type_" + legacyName, prefs.getString("ai_type", TYPE_OLLAMA))
+                .putString("ai_url_" + legacyName, prefs.getString("ai_base_url", ""))
+                .putString("ai_model_" + legacyName, prefs.getString("ai_model", ""))
+                .apply();
+        }
+        int editIdx = prefs.getInt("ai_edit_preset", indexOfName(legacyName));
+        if (editIdx < 0 || editIdx >= PRESETS.length) editIdx = 0;
+        applyPreset(editIdx, prefs);
+        ensurePool(prefs, indexOfName(legacyName));
     }
 
+    /** Persist the edit target's fields as its per-preset overrides. */
     public static void save(SharedPreferences prefs) {
         prefs.edit()
+            .putString("ai_type_" + providerName, type)
+            .putString("ai_url_" + providerName, baseUrl)
+            .putString("ai_model_" + providerName, model)
+            .putString("ai_key_" + providerName, apiKey)
+            .putInt("ai_edit_preset", presetIndex())
+            // Legacy mirrors, kept so a downgrade still finds its config.
             .putString("ai_provider", providerName)
             .putString("ai_type", type)
             .putString("ai_base_url", baseUrl)
             .putString("ai_model", model)
-            .putString("ai_key_" + providerName, apiKey)
             .apply();
     }
 
-    public static int presetIndex() {
+    public static int indexOfName(String name) {
         for (int i = 0; i < PRESETS.length; i++) {
-            if (PRESETS[i][0].equals(providerName)) return i;
+            if (PRESETS[i][0].equals(name)) return i;
         }
         return PRESETS.length - 1;
     }
 
+    public static int presetIndex() { return indexOfName(providerName); }
+
+    /** Load a preset (with its overrides) into the edit-target fields.
+     *  Callers switching the edit target should save() first. */
     public static void applyPreset(int idx, SharedPreferences prefs) {
-        String[] p = PRESETS[idx];
-        providerName = p[0];
-        type = p[1];
-        baseUrl = p[2];
-        model = p[3];
-        apiKey = prefs.getString("ai_key_" + providerName, "");
+        Provider p = presetProvider(idx, prefs);
+        providerName = p.name;
+        type = p.type;
+        baseUrl = p.baseUrl;
+        model = p.model;
+        apiKey = p.apiKey;
     }
 
-    /** Immutable snapshot of one provider's settings, safe to hand to a
+    /** Immutable snapshot of one preset's settings, safe to hand to a
      *  background request while the user edits the live Config. */
     public static final class Provider {
         public final String name, type, baseUrl, model, apiKey;
@@ -79,40 +109,111 @@ public final class Config {
 
         public boolean isOllama() { return TYPE_OLLAMA.equals(type); }
         public boolean usable() { return !baseUrl.isEmpty() && !model.isEmpty(); }
+        /** Ready to take work: configured, and a key present unless the
+         *  endpoint is local (Ollama / LM Studio style, no key needed). */
+        public boolean ready() {
+            return usable() && (isOllama() || !apiKey.isEmpty() || isLocalUrl(baseUrl));
+        }
         public boolean sameAs(Provider o) {
             return o != null && name.equals(o.name) && type.equals(o.type)
                     && baseUrl.equals(o.baseUrl) && model.equals(o.model)
                     && apiKey.equals(o.apiKey);
         }
+        /** Short display name for the pool status line. */
+        public String shortName() {
+            return name.replace("（免费）", "").replace(" (Mac)", "")
+                    .replace("自定义 OpenAI 兼容", "自定义");
+        }
     }
 
+    static boolean isLocalUrl(String url) {
+        return url.contains("127.0.0.1") || url.contains("localhost")
+                || url.contains("192.168.") || url.contains("10.0.")
+                || url.matches(".*172\\.(1[6-9]|2\\d|3[01])\\..*");
+    }
+
+    /** Snapshot of the edit target (settings test-connection uses this). */
     public static Provider current() {
         return new Provider(providerName, type, baseUrl, model, apiKey);
     }
 
     public static Provider presetProvider(int idx, SharedPreferences prefs) {
         String[] p = PRESETS[idx];
-        return new Provider(p[0], p[1], p[2], p[3],
+        return new Provider(p[0],
+                prefs.getString("ai_type_" + p[0], p[1]),
+                prefs.getString("ai_url_" + p[0], p[2]),
+                prefs.getString("ai_model_" + p[0], p[3]),
                 prefs.getString("ai_key_" + p[0], ""));
     }
 
-    /**
-     * The other lane for dual-lane prefetch: if the primary is local, the
-     * secondary is the first cloud preset with a stored key (MegaSeek first,
-     * it is free); if the primary is cloud, the secondary is local Ollama.
-     * Returns null when no cloud key has been entered yet.
-     */
-    public static Provider secondary(SharedPreferences prefs) {
-        Provider cur = current();
-        boolean curLocal = cur.isOllama()
-                || cur.baseUrl.contains("127.0.0.1")
-                || cur.baseUrl.contains("localhost")
-                || cur.baseUrl.contains(":11434");
-        if (!curLocal) return presetProvider(0, prefs);
-        for (int i = 1; i <= 5; i++) {
-            Provider p = presetProvider(i, prefs);
-            if (!p.apiKey.isEmpty()) return p;
+    // ---------- pool membership ----------
+
+    /** Enabled preset indices, persisted as "0,1,3" in ai_pool. */
+    public static TreeSet<Integer> enabledIndices(SharedPreferences prefs) {
+        TreeSet<Integer> out = new TreeSet<>();
+        String raw = prefs.getString("ai_pool", "");
+        for (String part : raw.split(",")) {
+            try {
+                int i = Integer.parseInt(part.trim());
+                if (i >= 0 && i < PRESETS.length) out.add(i);
+            } catch (Exception ignored) {}
         }
-        return null;
+        return out;
+    }
+
+    public static boolean isEnabled(int idx, SharedPreferences prefs) {
+        return enabledIndices(prefs).contains(idx);
+    }
+
+    /** Toggle pool membership. Returns false when refusing to disable the
+     *  last enabled model. */
+    public static boolean setEnabled(int idx, boolean on, SharedPreferences prefs) {
+        TreeSet<Integer> set = enabledIndices(prefs);
+        if (on) set.add(idx);
+        else {
+            if (set.size() <= 1 && set.contains(idx)) return false;
+            set.remove(idx);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i : set) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(i);
+        }
+        prefs.edit().putString("ai_pool", sb.toString()).apply();
+        return true;
+    }
+
+    /** First-run pool: the previously selected provider plus its old
+     *  counterpart (local <-> first cloud preset with a key), matching the
+     *  former dual-lane behaviour until the user changes the checks. */
+    static void ensurePool(SharedPreferences prefs, int legacyIdx) {
+        if (prefs.contains("ai_pool")) return;
+        TreeSet<Integer> set = new TreeSet<>();
+        set.add(Math.max(0, legacyIdx));
+        Provider legacy = presetProvider(Math.max(0, legacyIdx), prefs);
+        boolean legacyLocal = legacy.isOllama() || isLocalUrl(legacy.baseUrl);
+        if (legacyLocal) {
+            for (int i = 1; i < PRESETS.length; i++) {
+                if (!presetProvider(i, prefs).apiKey.isEmpty()) { set.add(i); break; }
+            }
+        } else {
+            set.add(0);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i : set) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(i);
+        }
+        prefs.edit().putString("ai_pool", sb.toString()).apply();
+    }
+
+    /** Pooled models ready to take work right now. */
+    public static List<Provider> pool(SharedPreferences prefs) {
+        List<Provider> out = new ArrayList<>();
+        for (int i : enabledIndices(prefs)) {
+            Provider p = presetProvider(i, prefs);
+            if (p.ready()) out.add(p);
+        }
+        return out;
     }
 }

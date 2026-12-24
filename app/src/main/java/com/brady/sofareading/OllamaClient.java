@@ -166,7 +166,7 @@ conn.setConnectTimeout(8000);
 conn.setReadTimeout(120000);
 conn.setDoOutput(true);
 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-conn.setRequestProperty("User-Agent", "SofaReading/0.11.0 (Android TV)");
+conn.setRequestProperty("User-Agent", "SofaReading/0.12.0 (Android TV)");
 if (auth && !provider.apiKey.isEmpty()) {
 conn.setRequestProperty("Authorization", "Bearer " + provider.apiKey);
 }
@@ -280,7 +280,7 @@ URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
 conn.setConnectTimeout(8000);
 conn.setReadTimeout(15000);
-conn.setRequestProperty("User-Agent", "SofaReading/0.11.0 (Android TV)");
+conn.setRequestProperty("User-Agent", "SofaReading/0.12.0 (Android TV)");
 if (!Config.isOllama() && Config.apiKey != null && !Config.apiKey.isEmpty()) {
 conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
 }
