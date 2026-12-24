@@ -226,6 +226,7 @@ final Set<String> bodyLoadedIds = Collections.newSetFromMap(new ConcurrentHashMa
 boolean shelfRefreshPending = false;
 boolean catalogSavePending = false;
 String localStatus = "";
+String cachedVersion = null;
 CacheDb cache;
 TextToSpeech tts;
 SharedPreferences prefs;
@@ -772,8 +773,24 @@ boolean isDownloaded(Article a) {
 return !a.paras.isEmpty() || a.localPath != null;
 }
 String shelfFooterStatus() {
-if (!localStatus.isEmpty() && !nasStatus.isEmpty()) return localStatus + " · " + nasStatus;
-return !localStatus.isEmpty() ? localStatus : nasStatus;
+String status;
+if (!localStatus.isEmpty() && !nasStatus.isEmpty()) status = localStatus + " · " + nasStatus;
+else status = !localStatus.isEmpty() ? localStatus : nasStatus;
+String version = appVersion();
+if (version.isEmpty()) return status;
+return status.isEmpty() ? version : status + " · " + version;
+}
+/** Version label for the shelf footer, read from the package so it can
+ *  never drift from the installed build. */
+String appVersion() {
+if (cachedVersion != null) return cachedVersion;
+try {
+cachedVersion = "v" + getPackageManager()
+.getPackageInfo(getPackageName(), 0).versionName;
+} catch (Exception e) {
+cachedVersion = "";
+}
+return cachedVersion;
 }
 /** Coalesced shelf refresh for background updates: many books landing in a
  *  row cause one re-render (and one catalog save), not one per book. */
