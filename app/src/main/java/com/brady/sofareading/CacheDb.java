@@ -72,6 +72,23 @@ public class CacheDb extends SQLiteOpenHelper {
                     c.isNull(3) ? 0 : c.getLong(3), c.isNull(4) ? 0 : c.getLong(4));
         }
     }
+    /** Find an entry for the same article whose key ends with suffix
+     *  ("|v7-en|<len>-<hash>"). Lets cached explanations survive paragraph
+     *  index shifts (e.g. headings becoming reading units). */
+    public synchronized Entry getByArtAndSuffix(String artId, String suffix) {
+        String prefix = artId + "|";
+        try (Cursor cur = getReadableDatabase().query("explanations",
+                new String[]{"body", "provider", "model", "dur_ms", "ts"},
+                "substr(k,1,?)=? AND substr(k,-?)=?",
+                new String[]{String.valueOf(prefix.length()), prefix,
+                        String.valueOf(suffix.length()), suffix},
+                null, null, "ts DESC", "1")) {
+            if (!cur.moveToFirst()) return null;
+            return new Entry(cur.getString(0), cur.getString(1), cur.getString(2),
+                    cur.isNull(3) ? 0 : cur.getLong(3),
+                    cur.isNull(4) ? 0 : cur.getLong(4));
+        } catch (Exception e) { return null; }
+    }
     /** Legacy entries were keyed per model; find the newest for a sentence prefix. */
     public synchronized String getByPrefix(String prefix) {
         try (Cursor cur = getReadableDatabase().query("explanations", new String[]{"body"},

@@ -20,6 +20,10 @@ public class Epub {
         public String section = "";
         public String text = "";
         public List<String> sentences = new ArrayList<>();
+        /** True for a heading promoted to its own reading unit: article
+         *  headings often carry the thesis ("You aren't where you want to
+         *  be because..."), so navigation/AI must not skip them. */
+        public boolean heading = false;
         /** False when dash-chunking changed the sentence count vs the old
          *  punctuation-only split, so index-keyed caches/marks from before
          *  may point at a different chunk in this paragraph. */
@@ -127,6 +131,27 @@ public class Epub {
         return book;
     }
 
+    /** Every real heading is a reading unit, however short; only generic
+     *  containers, contents/copyright labels, the book title itself and
+     *  bare numbers are not. */
+    public static boolean isReadableHeading(String text, String bookTitle) {
+        if (text == null) return false;
+        String t = text.trim();
+        if (t.length() < 2) return false;
+        if (t.equals("原文") || t.equals("正文") || t.equals("原文内容")
+                || t.equals("正文内容") || t.equals("目录") || t.equals("版权信息")) {
+            return false;
+        }
+        String lower = t.toLowerCase();
+        if (lower.equals("contents") || lower.equals("table of contents")
+                || lower.equals("copyright") || lower.equals("title page")) {
+            return false;
+        }
+        if (bookTitle != null && t.equalsIgnoreCase(bookTitle.trim())) return false;
+        if (t.matches("^\\d{1,4}$")) return false;
+        return true;
+    }
+
     static String extractBlocks(String html, String section, Book book) {
         html = html.replaceAll("(?is)<script.*?</script>", " ")
                    .replaceAll("(?is)<style.*?</style>", " ")
@@ -160,6 +185,21 @@ public class Epub {
                             section = "";
                         } else if (!text.isEmpty()) {
                             section = text;
+                            if (isReadableHeading(text, book.title)
+                                    && (book.paras.isEmpty()
+                                        || !book.paras.get(book.paras.size() - 1).text.equals(text))) {
+                                ParaData hd = new ParaData();
+                                hd.section = section;
+                                hd.text = text;
+                                hd.heading = true;
+                                fillSentences(hd, text);
+                                hd.splitStable = false;
+                                if (!hd.sentences.isEmpty()) {
+                                    book.paras.add(hd);
+                                    book.wordCount += text.split("\\s+").length;
+                                    found = true;
+                                }
+                            }
                         }
                     } else if (text.length() >= 2 && !text.equals(section)
                             && !text.matches("^\\d{1,4}$")

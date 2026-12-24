@@ -199,7 +199,7 @@ renderToc();
 }
 }
 
-static class Para { String section; String text; List<String> sentences = new ArrayList<>(); boolean splitStable = true;}
+static class Para { String section; String text; List<String> sentences = new ArrayList<>(); boolean splitStable = true; boolean heading = false;}
 static class Article {
 String id, title, author; int wordCount; List<Para> paras = new ArrayList<>();
 String lang = "en"; // detected/metadata language code, "" = unknown yet
@@ -373,6 +373,7 @@ a.id = o.optString("id"); a.title = o.optString("title");
 a.author = o.optString("author"); a.wordCount = o.optInt("wordCount");
 a.lang = o.optString("lang", "en");
 JSONArray ps = o.getJSONArray("paragraphs");
+String prevSection = "";
 for (int j = 0; j < ps.length(); j++) {
 JSONObject po = ps.getJSONObject(j);
 Para p = new Para();
@@ -391,7 +392,22 @@ p.sentences = resplit;
 } else {
 p.sentences = stored;
 }
-if (!p.sentences.isEmpty()) a.paras.add(p);
+if (!p.sentences.isEmpty()) {
+// Headings carry the thesis in these articles; make each one a
+// reading unit instead of a label navigation jumps over.
+if (p.section != null && !p.section.equals(prevSection)
+&& Epub.isReadableHeading(p.section, a.title)) {
+Para hd = new Para();
+hd.section = p.section;
+hd.text = p.section;
+hd.heading = true;
+hd.splitStable = false;
+hd.sentences = Epub.splitSentences(p.section);
+if (!hd.sentences.isEmpty()) a.paras.add(hd);
+}
+a.paras.add(p);
+}
+prevSection = p.section == null ? "" : p.section;
 }
 a.paraCount = a.paras.size();
 if (!hiddenBooks().contains(a.id)) articles.add(a);
@@ -906,7 +922,20 @@ synchronized (aiLock) { prefetchAttempts.clear(); failedCurrentKey = ""; }
 art = target;
 setCurrentExplanation("", false, "");
 if (rightScroll != null) rightScroll.scrollTo(0, 0);
-para = Math.min(prefs.getInt(art.id + ":para", 0), art.paras.size() - 1);
+int savedPara = prefs.getInt(art.id + ":para", 0);
+// v0.13.0 inserted heading paras; shift saved progress past the
+// headings that now sit before it, once per book.
+if (prefs.contains(art.id + ":para")
+&& !prefs.getBoolean(art.id + ":heading_migrated", false)) {
+int add = 0;
+for (int i = 0; i < Math.min(savedPara + 1, art.paras.size()); i++) {
+if (art.paras.get(i).heading) add++;
+}
+savedPara += add;
+prefs.edit().putBoolean(art.id + ":heading_migrated", true)
+.putInt(art.id + ":para", savedPara).apply();
+}
+para = Math.min(savedPara, art.paras.size() - 1);
 sent = Math.min(prefs.getInt(art.id + ":sent", 0), art.paras.get(para).sentences.size() - 1);
 inReader = true;
 shelfView.setVisibility(View.GONE);
@@ -988,8 +1017,19 @@ boolean splitStableAt(int p) {
 return art != null && p >= 0 && p < art.paras.size() && art.paras.get(p).splitStable;
 }
 CacheDb.Entry cachedEntry(int p, int s) {
-CacheDb.Entry hit = cache.getEntry(cacheKey(p, s));
+String key = cacheKey(p, s);
+CacheDb.Entry hit = cache.getEntry(key);
 if (hit != null) return hit;
+// Paragraph indices shift when headings become reading units; the
+// sentence-hash suffix still identifies the same sentence's cache.
+int vIdx = key.indexOf("|v");
+if (vIdx > 0) {
+CacheDb.Entry shifted = cache.getByArtAndSuffix(art.id, key.substring(vIdx));
+if (shifted != null) {
+cache.put(key, shifted.body, shifted.provider, shifted.model, shifted.durMs);
+return shifted;
+}
+}
 // Legacy index-only keys are only trustworthy when dash-chunking did
 // not change this paragraph's sentence count. English legacy entries
 // also carry the old work-framed prompt, so never migrate them.
@@ -1040,7 +1080,7 @@ return t.isEmpty() || t.equals("原文") || t.equals("正文")
 }
 void renderPara(boolean explainNow) {
 Para p = art.paras.get(para);
-sectionTitle.setText(art.title + (isGenericSection(p.section) || p.section.equals(art.title) ? "" : "  ·  " + p.section));
+sectionTitle.setText(art.title + (p.heading || isGenericSection(p.section) || p.section.equals(art.title) ? "" : "  ·  " + p.section));
 if (readerMeta != null) readerMeta.setText(Math.round((para + 1) * 100f / art.paras.size()) + "%");
 if (progressTrack != null) {
 progressTrack.setVisibility(View.VISIBLE);
@@ -1061,7 +1101,7 @@ String prevSection = from > 0 ? art.paras.get(from - 1).section : null;
 for (int pi = from; pi <= to; pi++) {
 Para pp = art.paras.get(pi);
 String sec = pp.section == null ? "" : pp.section;
-if (!isGenericSection(sec) && !sec.equals(prevSection)) {
+if (!pp.heading && !isGenericSection(sec) && !sec.equals(prevSection)) {
 int hs = sb.length();
 sb.append(sec).append("\n");
 sb.setSpan(new ForegroundColorSpan(ACCENT), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1081,11 +1121,17 @@ sb.setSpan(new ForegroundColorSpan(TEXT), start, end, Spanned.SPAN_EXCLUSIVE_EXC
 HighlightSpan hl = new HighlightSpan(HIGHLIGHT, dp(7), dp(7));
 hl.spanStart = start; hl.spanEnd = end;
 sb.setSpan(hl, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+} else if (pp.heading) {
+sb.setSpan(new ForegroundColorSpan(ACCENT), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (pi == para) {
 sb.setSpan(new ForegroundColorSpan(past ? SENT_PAST : SENT_NEXT),
 start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else {
 sb.setSpan(new ForegroundColorSpan(Math.abs(pi - para) <= 1 ? SENT_NEXT : SENT_FAR), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+}
+if (pp.heading) {
+sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+sb.setSpan(new RelativeSizeSpan(1.07f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
 if (cache.isMarked(markKey(pi, i))) {
 sb.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1548,7 +1594,15 @@ aiJobs.add(job);
 Para paraObj = art.paras.get(job.p);
 String pText = paraObj.text, sentence = paraObj.sentences.get(job.s);
 String title = art.title, section = paraObj.section;
-aiExec.execute(() -> runJob(job, pText, sentence, title, section));
+if (paraObj.heading) {
+// Explain the heading with the paragraph it introduces as context.
+section = "";
+if (job.p + 1 < art.paras.size()) {
+pText = paraObj.text + "\n" + art.paras.get(job.p + 1).text;
+}
+}
+final String jobText = pText, jobSection = section;
+aiExec.execute(() -> runJob(job, jobText, sentence, title, jobSection));
 }
 
 void runJob(AiJob job, String pText, String sentence, String title, String section) {
@@ -1931,6 +1985,7 @@ para.section = pd.section;
 para.text = pd.text;
 para.sentences = pd.sentences;
 para.splitStable = pd.splitStable;
+para.heading = pd.heading;
 a.paras.add(para);
 }
 a.paraCount = a.paras.size();
