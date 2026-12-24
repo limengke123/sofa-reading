@@ -76,7 +76,8 @@ static int SENT_FAR = Color.parseColor("#716B60");
 // reading preferences
 boolean aiPanelOn = true;
 boolean lightTheme = false;
-int fontSize = 25;
+int fontSize = 25; // original-text pane only
+int aiFontSize = 21; // AI pane (Chinese), independent of fontSize
 float lineSpacing = 1.55f;
 int splitLeft = 58; // reader/AI split, percent for the text pane
 String langMode = "auto"; // auto/en/fr/es/de/it/ja/zh, per-book override in prefs
@@ -114,6 +115,10 @@ void loadReadingPrefs() {
 aiPanelOn = prefs.getBoolean("read_ai_panel", true);
 lightTheme = prefs.getBoolean("read_light_theme", false);
 fontSize = prefs.getInt("read_font_size", 25);
+// First upgrade keeps the AI size the user already sees (fontSize - 6);
+// after that the two sizes move independently.
+aiFontSize = Math.max(16, Math.min(28,
+prefs.getInt("ai_font_size", Math.max(16, fontSize - 6))));
 lineSpacing = prefs.getFloat("read_line_spacing", 1.55f);
 splitLeft = Math.max(46, Math.min(74, prefs.getInt("read_split_left", 58)));
 tab = prefs.getInt("read_ai_tab", 0) == 1 ? 1 : 0;
@@ -128,6 +133,7 @@ void saveReadingPrefs() {
 prefs.edit().putBoolean("read_ai_panel", aiPanelOn)
 .putBoolean("read_light_theme", lightTheme)
 .putInt("read_font_size", fontSize)
+.putInt("ai_font_size", aiFontSize)
 .putFloat("read_line_spacing", lineSpacing)
 .putInt("read_split_left", splitLeft)
 .putInt("read_prefetch_depth", prefetchDepth)
@@ -520,7 +526,7 @@ loadLp.topMargin = dp(14);
 right.addView(loadingView, loadLp);
 rightScroll = new ScrollView(this);
 rightScroll.setVerticalScrollBarEnabled(false);
-rightText = tv("", Math.max(16, fontSize - 6), TEXT);
+rightText = tv("", aiFontSize + (aiFullscreen ? 3 : 0), TEXT);
 rightText.setLineSpacing(0, lineSpacing);
 rightText.setLetterSpacing(0.005f);
 rightText.setIncludeFontPadding(false);
@@ -2058,15 +2064,15 @@ toast("打开失败：" + e.getMessage());
 // ---------- settings ----------
 static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 "编辑条目", "接口类型", "Base URL", "模型", "API Key", "测试连接",
-"AI 右侧面板", "文字大小", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
-"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
+"AI 右侧面板", "原文字号", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
+"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭", "AI 字号"};
 
 // Settings is two pages: the main page collapses the whole model pool
 // into one entry row; the pool page holds every preset toggle plus the
 // edit-target fields. Row ids stay global so actions/labels are shared.
 static final int ROW_POOL_ENTRY = -1;
 static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY,
-13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
+13, 14, 27, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
 static final int[] SETTINGS_POOL_ROWS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
 int[] settingsPageRows() {
 return settingsInPool ? SETTINGS_POOL_ROWS : SETTINGS_MAIN_ROWS;
@@ -2136,6 +2142,7 @@ case 11: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
 case 12: return "OK 测试编辑条目";
 case 13: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
 case 14: return "‹ " + fontSize + " ›";
+case 27: return "‹ " + aiFontSize + " ›";
 case 15: return "‹ " + ("sans".equals(fontFamily) ? "无衬线 Atkinson" : "system".equals(fontFamily) ? "系统字体" : "衬线 Literata") + " ›";
 case 16: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
 case 17: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
@@ -2328,10 +2335,15 @@ renderFocus();
 if (!aiPanelOn) cancelAllAi();
 renderSettings();
 } else if (settingsFocus == 14) {
+// Original-text size only; the AI pane keeps its own size.
 fontSize = Math.max(19, Math.min(34, fontSize + d * 2));
 saveReadingPrefs();
-paraText.setTextSize(fontSize);
-rightText.setTextSize(Math.max(16, fontSize - 6));
+paraText.setTextSize(fontSize + (readerFullscreen ? 3 : 0));
+renderSettings();
+} else if (settingsFocus == 27) {
+aiFontSize = Math.max(16, Math.min(28, aiFontSize + d));
+saveReadingPrefs();
+rightText.setTextSize(aiFontSize + (aiFullscreen ? 3 : 0));
 renderSettings();
 } else if (settingsFocus == 15) {
 String[] fonts = {"serif", "sans", "system"};
@@ -2403,7 +2415,7 @@ case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
 if (settingsFocus == ROW_POOL_ENTRY) {
 enterPoolSettings();
-} else if ((settingsFocus >= 0 && settingsFocus <= 8) || (settingsFocus >= 13 && settingsFocus <= 20)) {
+} else if ((settingsFocus >= 0 && settingsFocus <= 8) || (settingsFocus >= 13 && settingsFocus <= 20) || settingsFocus == 27) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
 } else if ((settingsFocus >= 9 && settingsFocus <= 11) || (settingsFocus >= 21 && settingsFocus <= 24)) {
 editSettingField(settingsFocus);
@@ -2714,7 +2726,7 @@ if (!aiPanelOn) { toast("AI 面板已关闭，菜单键设置里打开"); return
 aiFullscreen = !aiFullscreen;
 leftPane.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
 dividerView.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
-rightText.setTextSize(Math.max(16, fontSize - 6) + (aiFullscreen ? 3 : 0));
+rightText.setTextSize(aiFontSize + (aiFullscreen ? 3 : 0));
 if (aiFullscreen) {
 int side = Math.max(dp(48), getResources().getDisplayMetrics().widthPixels * 14 / 100);
 rightPane.setPadding(side, dp(10), side, 0);
