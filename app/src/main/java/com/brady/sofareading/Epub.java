@@ -149,7 +149,14 @@ public class Epub {
                     String[] ctx = stack.remove(i);
                     String text = cleanText(ctx[1]);
                     if (ctx[0].startsWith("h")) {
-                        if (!text.isEmpty()) section = text;
+                        // Generated intensive-reading EPUBs wrap the body in a
+                        // generic "原文" heading; it is not a real section.
+                        if (text.equals("原文") || text.equals("正文")
+                                || text.equals("原文内容") || text.equals("正文内容")) {
+                            section = "";
+                        } else if (!text.isEmpty()) {
+                            section = text;
+                        }
                     } else if (text.length() >= 2 && !text.equals(section)
                             && !text.matches("^\\d{1,4}$")
                             && (book.paras.isEmpty()

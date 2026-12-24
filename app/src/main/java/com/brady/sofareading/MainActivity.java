@@ -962,9 +962,17 @@ return legacy;
 }
 String markKey(int p, int s) { return art.id + "|" + p + ":" + s;}
 
+/** Generic container headings from generated EPUBs ("原文" wrapping the
+ *  whole body) carry no navigation value; never show them as sections. */
+static boolean isGenericSection(String section) {
+if (section == null) return true;
+String t = section.trim();
+return t.isEmpty() || t.equals("原文") || t.equals("正文")
+|| t.equals("原文内容") || t.equals("正文内容");
+}
 void renderPara(boolean explainNow) {
 Para p = art.paras.get(para);
-sectionTitle.setText(art.title + (p.section == null || p.section.isEmpty() || p.section.equals(art.title) ? "" : "  ·  " + p.section));
+sectionTitle.setText(art.title + (isGenericSection(p.section) || p.section.equals(art.title) ? "" : "  ·  " + p.section));
 if (readerMeta != null) readerMeta.setText(Math.round((para + 1) * 100f / art.paras.size()) + "%");
 if (progressTrack != null) {
 progressTrack.setVisibility(View.VISIBLE);
@@ -977,18 +985,22 @@ progressFill.setLayoutParams(flp);
 SpannableStringBuilder sb = new SpannableStringBuilder();
 int from = Math.max(0, para - 4);
 int to = Math.min(art.paras.size() - 1, para + 8);
-String lastSection = null;
+// Section headings belong at true transitions only. The old logic
+// suppressed the current section up to the current paragraph but never
+// recorded it, so the heading (e.g. "原文") reappeared after the current
+// paragraph on every render.
+String prevSection = from > 0 ? art.paras.get(from - 1).section : null;
 for (int pi = from; pi <= to; pi++) {
 Para pp = art.paras.get(pi);
-if (pp.section != null && !pp.section.isEmpty() && !pp.section.equals(lastSection)
-&& !(pi <= para && pp.section.equals(p.section))) {
-lastSection = pp.section;
+String sec = pp.section == null ? "" : pp.section;
+if (!isGenericSection(sec) && !sec.equals(prevSection)) {
 int hs = sb.length();
-sb.append(pp.section).append("\n");
+sb.append(sec).append("\n");
 sb.setSpan(new ForegroundColorSpan(ACCENT), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 sb.setSpan(new RelativeSizeSpan(0.82f), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), hs, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 }
+prevSection = sec;
 for (int i = 0; i < pp.sentences.size(); i++) {
 int start = sb.length();
 sb.append(pp.sentences.get(i));
