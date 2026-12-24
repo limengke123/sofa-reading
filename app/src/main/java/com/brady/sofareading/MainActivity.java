@@ -245,11 +245,13 @@ final List<TextView> tocRowNames = new ArrayList<>();
 final List<String> tocNames = new ArrayList<>();
 final List<Integer> tocParas = new ArrayList<>();
 boolean settingsOpen = false;
+boolean settingsInPool = false;
 String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass = "";
 String nasStatus = "";
 boolean rightManuallyScrolled = false;
 int settingsFocus = 0;
 TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta;
+TextView settingsTitle, settingsHint;
 View progressTrack, progressFill;
 LinearLayout footerBar;
 LoadingView loadingView;
@@ -548,10 +550,10 @@ settingsView.setOrientation(LinearLayout.VERTICAL);
 settingsView.setBackground(bg(PANEL, dp(20), LINE));
 settingsView.setPadding(dp(40), dp(32), dp(40), dp(32));
 settingsView.setVisibility(View.GONE);
-TextView settingsTitle = tv("设置", 30, TEXT);
+settingsTitle = tv("设置", 30, TEXT);
 settingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
 settingsView.addView(settingsTitle);
-TextView settingsHint = tv("↑↓ 选择 ←→ 切换选项 OK 编辑/确认 返回 保存并关闭。API Key 只存在电视本地。", 15, MUTED);
+settingsHint = tv("", 15, MUTED);
 settingsHint.setPadding(0, dp(8), 0, dp(20));
 settingsView.addView(settingsHint);
 settingsRows = new LinearLayout(this);
@@ -2014,15 +2016,66 @@ static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 "AI 右侧面板", "文字大小", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
 "NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭"};
 
+// Settings is two pages: the main page collapses the whole model pool
+// into one entry row; the pool page holds every preset toggle plus the
+// edit-target fields. Row ids stay global so actions/labels are shared.
+static final int ROW_POOL_ENTRY = -1;
+static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY,
+13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
+static final int[] SETTINGS_POOL_ROWS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+int[] settingsPageRows() {
+return settingsInPool ? SETTINGS_POOL_ROWS : SETTINGS_MAIN_ROWS;
+}
+void moveSettingsFocus(int delta) {
+int[] rows = settingsPageRows();
+int idx = 0;
+for (int i = 0; i < rows.length; i++) if (rows[i] == settingsFocus) idx = i;
+idx = Math.max(0, Math.min(rows.length - 1, idx + delta));
+settingsFocus = rows[idx];
+renderSettings();
+}
+void enterPoolSettings() {
+settingsInPool = true;
+settingsFocus = SETTINGS_POOL_ROWS[0];
+if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+void exitPoolSettings() {
+Config.save(prefs);
+settingsInPool = false;
+settingsFocus = ROW_POOL_ENTRY;
+if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+String poolSummaryValue() {
+java.util.List<Config.Provider> pool = Config.pool(prefs);
+if (pool.isEmpty()) {
+int enabled = 0;
+for (int i = 0; i < Config.PRESETS.length; i++) {
+if (Config.isEnabled(i, prefs)) enabled++;
+}
+return enabled > 0 ? "已勾选 · 未填 Key ›" : "无可用模型 ›";
+}
+StringBuilder names = new StringBuilder();
+for (int i = 0; i < pool.size() && i < 2; i++) {
+if (names.length() > 0) names.append("、");
+names.append(pool.get(i).shortName());
+}
+if (pool.size() > 2) return pool.size() + " 个可用 · " + names + "… ›";
+return names + " ›";
+}
+
 String settingLabel(int row) {
-if (row < Config.PRESETS.length) {
+if (row == ROW_POOL_ENTRY) return "AI 模型池";
+if (row >= 0 && row < Config.PRESETS.length) {
 return (Config.isEnabled(row, prefs) ? "✓ " : "○ ") + Config.PRESETS[row][0];
 }
 return SETTING_LABELS[row];
 }
 
 String settingValue(int row) {
-if (row < Config.PRESETS.length) {
+if (row == ROW_POOL_ENTRY) return poolSummaryValue();
+if (row >= 0 && row < Config.PRESETS.length) {
 Config.Provider provider = Config.presetProvider(row, prefs);
 if (!provider.usable()) return "未配置";
 if (!provider.ready()) return provider.model + " · 未填 Key";
@@ -2065,13 +2118,15 @@ return "auto".equals(langMode) ? "自动识别" : OllamaClient.langName(langMode
 
 void openSettings() {
 settingsOpen = true;
-settingsFocus = 0;
+settingsInPool = false;
+settingsFocus = ROW_POOL_ENTRY;
 settingsView.setVisibility(View.VISIBLE);
 renderSettings();
 }
 
 void closeSettings(boolean save) {
 settingsOpen = false;
+settingsInPool = false;
 settingsView.setVisibility(View.GONE);
 if (save) {
 Config.save(prefs);
@@ -2092,14 +2147,32 @@ if (inReader) scheduleExplain();
 }
 
 void renderSettings() {
-settingsRows.removeAllViews();
-for (int i = 0; i < SETTING_LABELS.length; i++) {
-if (i == 0 || i == 13 || i == 21) {
-TextView group = tv(i == 0 ? "AI 模型池（勾选启用，谁有空谁上）" : i == 13 ? "阅读" : "NAS 书库（WebDAV）", 16, ACCENT);
-group.setTypeface(Typeface.DEFAULT_BOLD);
-group.setPadding(dp(4), i == 0 ? dp(2) : dp(18), 0, dp(10));
-settingsRows.addView(group);
+if (settingsTitle != null) {
+settingsTitle.setText(settingsInPool ? "AI 模型池" : "设置");
 }
+if (settingsHint != null) {
+settingsHint.setText(settingsInPool
+? "↑↓ 选择 ←→/OK 勾选或切换 OK 编辑字段 返回 回到设置。API Key 只存在电视本地。"
+: "↑↓ 选择 ←→ 切换选项 OK 进入/编辑 返回 保存并关闭。");
+}
+settingsRows.removeAllViews();
+int[] rows = settingsPageRows();
+int focusChildIdx = 0;
+boolean firstGroup = true;
+for (int i : rows) {
+String group = null;
+if (settingsInPool && i == 0) group = "勾选启用，谁有空谁上";
+else if (settingsInPool && i == 7) group = "条目配置";
+else if (!settingsInPool && i == 13) group = "阅读";
+else if (!settingsInPool && i == 21) group = "NAS 书库（WebDAV）";
+if (group != null) {
+TextView groupView = tv(group, 16, ACCENT);
+groupView.setTypeface(Typeface.DEFAULT_BOLD);
+groupView.setPadding(dp(4), firstGroup ? dp(2) : dp(18), 0, dp(10));
+settingsRows.addView(groupView);
+firstGroup = false;
+}
+if (i == settingsFocus) focusChildIdx = settingsRows.getChildCount();
 LinearLayout row = new LinearLayout(this);
 row.setOrientation(LinearLayout.HORIZONTAL);
 row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2122,11 +2195,11 @@ vlp.leftMargin = dp(20);
 row.addView(value, vlp);
 settingsRows.addView(row);
 }
+final int childIdx = focusChildIdx;
 settingsScroll.post(() -> {
-int childIdx = settingsFocus + (settingsFocus >= 21 ? 3 : settingsFocus >= 13 ? 2 : 1);
 if (childIdx < settingsRows.getChildCount()) {
 View row = settingsRows.getChildAt(childIdx);
-int y = row.getTop() - dp(120);
+int y = childIdx == 0 ? 0 : row.getTop() - dp(120);
 settingsScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
@@ -2175,15 +2248,15 @@ renderSettings();
 boolean handleSettingsKey(int code) {
 switch (code) {
 case KeyEvent.KEYCODE_DPAD_DOWN:
-settingsFocus = Math.min(SETTING_LABELS.length - 1, settingsFocus + 1);
-renderSettings(); return true;
+moveSettingsFocus(1); return true;
 case KeyEvent.KEYCODE_DPAD_UP:
-settingsFocus = Math.max(0, settingsFocus - 1);
-renderSettings(); return true;
+moveSettingsFocus(-1); return true;
 case KeyEvent.KEYCODE_DPAD_LEFT:
 case KeyEvent.KEYCODE_DPAD_RIGHT: {
 int d = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
-if (settingsFocus < Config.PRESETS.length) {
+if (settingsFocus == ROW_POOL_ENTRY) {
+if (d > 0) enterPoolSettings();
+} else if (settingsFocus >= 0 && settingsFocus < Config.PRESETS.length) {
 boolean on = !Config.isEnabled(settingsFocus, prefs);
 if (!Config.setEnabled(settingsFocus, on, prefs)) {
 toast("模型池至少保留一个");
@@ -2283,7 +2356,9 @@ return true;
 }
 case KeyEvent.KEYCODE_DPAD_CENTER:
 case KeyEvent.KEYCODE_ENTER:
-if (settingsFocus <= 8 || (settingsFocus >= 13 && settingsFocus <= 20)) {
+if (settingsFocus == ROW_POOL_ENTRY) {
+enterPoolSettings();
+} else if ((settingsFocus >= 0 && settingsFocus <= 8) || (settingsFocus >= 13 && settingsFocus <= 20)) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
 } else if ((settingsFocus >= 9 && settingsFocus <= 11) || (settingsFocus >= 21 && settingsFocus <= 24)) {
 editSettingField(settingsFocus);
@@ -2302,6 +2377,9 @@ closeSettings(true);
 return true;
 case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
+if (settingsInPool) exitPoolSettings();
+else closeSettings(true);
+return true;
 case KeyEvent.KEYCODE_MENU:
 closeSettings(true);
 return true;
