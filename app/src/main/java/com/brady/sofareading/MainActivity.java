@@ -2254,12 +2254,22 @@ int idx = 0;
 for (int i = 0; i < rows.length; i++) if (rows[i] == settingsFocus) idx = i;
 idx = Math.max(0, Math.min(rows.length - 1, idx + delta));
 settingsFocus = rows[idx];
+if (settingsInPool && settingsFocus >= 0
+&& settingsFocus < Config.PRESETS.length
+&& Config.presetIndex() != settingsFocus) {
+Config.save(prefs);
+Config.applyPreset(settingsFocus, prefs);
+Config.save(prefs);
+}
 renderSettings();
 }
 void enterPoolSettings() {
 settingsInPool = true;
 settingsInStats = false;
 settingsFocus = poolRows()[0];
+Config.save(prefs);
+Config.applyPreset(settingsFocus, prefs);
+Config.save(prefs);
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
 renderSettings();
 }
