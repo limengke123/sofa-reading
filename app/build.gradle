@@ -1,5 +1,11 @@
 plugins { id "com.android.application" }
 
+// Release signing is opt-in via environment variables, set by CI from
+// GitHub Secrets (KEYSTORE_PATH points at the decoded keystore file).
+// Without them, assembleRelease produces an unsigned APK and local
+// debug builds are unaffected. The keystore itself is never in the repo.
+def releaseKeystore = System.getenv("KEYSTORE_PATH")
+
 android {
     namespace "com.brady.sofareading"
     compileSdk 34
@@ -11,8 +17,21 @@ android {
         versionName "0.8.1"
         ndk { abiFilters "armeabi-v7a" }
     }
+    signingConfigs {
+        release {
+            storeFile file(releaseKeystore ?: "release.keystore")
+            storePassword System.getenv("KEYSTORE_PASSWORD") ?: ""
+            keyAlias System.getenv("KEY_ALIAS") ?: ""
+            keyPassword System.getenv("KEY_PASSWORD") ?: ""
+        }
+    }
     buildTypes {
-        release { minifyEnabled false }
+        release {
+            minifyEnabled false
+            if (releaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
         debug { minifyEnabled false }
     }
     compileOptions {
