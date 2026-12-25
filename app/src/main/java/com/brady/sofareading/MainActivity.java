@@ -266,6 +266,7 @@ boolean testRunning = false;
 String testStateText = "", testStateKey = ""; // last connection-test state, shown on its row
 String settingsSnapPool = "", settingsSnapReading = "", settingsSnapNas = "";
 TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta, readerPos;
+TextView readerClock, aiClock; // clock copies inside the panes' bottom rows (reader hides the global footer)
 TextView settingsTitle, settingsHint;
 View progressTrack, progressFill;
 LinearLayout footerBar;
@@ -280,9 +281,11 @@ final Runnable clockTick = new Runnable() {
 public void run() { updateClock(); ui.postDelayed(this, 15000); }
 };
 void updateClock() {
-if (footerHints == null) return;
 java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("M月d日 EEEE HH:mm", java.util.Locale.CHINA);
-footerHints.setText(fmt.format(new java.util.Date()));
+String now = fmt.format(new java.util.Date());
+if (footerHints != null) footerHints.setText(now);
+if (readerClock != null) readerClock.setText(now);
+if (aiClock != null) aiClock.setText(now);
 }
 int focusIdx = 0, para = 0, sent = 0, tab = 0;
 Article art;
@@ -521,15 +524,19 @@ paraText.setIncludeFontPadding(false);
 paraText.setPadding(dp(10), dp(18), dp(10), dp(40));
 paraScroll.addView(paraText);
 left.addView(paraScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-// Page position sits at the reading pane's own bottom-right, not the
-// screen footer (which is under the AI pane).
+// Bottom row of the reading pane: clock left, page position right, on
+// one line. The global footer is hidden in the reader (renderPara), so
+// this row sits at the very bottom, level with the AI pane's status row.
 LinearLayout readerFoot = new LinearLayout(this);
-readerFoot.setPadding(0, dp(8), 0, 0);
+readerFoot.setGravity(Gravity.CENTER_VERTICAL);
+readerClock = tv("", 17, MUTED);
+readerClock.setSingleLine(true);
+readerFoot.addView(readerClock);
 readerFoot.addView(new View(this), lp(0, 1, 1));
 readerPos = tv("", 15, MUTED);
 readerPos.setSingleLine(true);
 readerFoot.addView(readerPos);
-left.addView(readerFoot);
+left.addView(readerFoot, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(30), 0));
 readerView.addView(left, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, splitLeft));
 
 View divider = new View(this);
@@ -564,16 +571,22 @@ rightText.setPadding(dp(8), dp(6), dp(8), dp(40));
 rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 // AI generation info (model / 生成中 / 预取) at the AI pane's bottom-right,
-// mirroring the page position on the left; the tab row stays clean.
+// same row height as the reading pane's clock/page row so the two lines
+// align; the tab row stays clean. aiClock only shows in AI fullscreen,
+// when the reading pane (with the clock) is hidden.
 LinearLayout aiFoot = new LinearLayout(this);
-aiFoot.setPadding(0, dp(8), 0, 0);
+aiFoot.setGravity(Gravity.CENTER_VERTICAL);
+aiClock = tv("", 17, MUTED);
+aiClock.setSingleLine(true);
+aiClock.setVisibility(View.GONE);
+aiFoot.addView(aiClock);
 aiFoot.addView(new View(this), lp(0, 1, 1));
 poolStatus = tv("", 13, DIM);
 poolStatus.setSingleLine(true);
 poolStatus.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
 poolStatus.setMaxWidth(dp(640));
 aiFoot.addView(poolStatus);
-right.addView(aiFoot);
+right.addView(aiFoot, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(30), 0));
 readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - splitLeft));
 rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 if (aiFullscreen && aiPanelOn) {
@@ -831,6 +844,7 @@ else if (bottom > viewBottom) shelfScroll.smoothScrollTo(0, bottom - shelfScroll
 }
 });
 if (progressTrack != null) progressTrack.setVisibility(View.GONE);
+if (footerBar != null) footerBar.setVisibility(View.VISIBLE);
 footerPos.setText(shelfFooterStatus());
 updateClock();
 }
@@ -1189,8 +1203,10 @@ paraScroll.smoothScrollTo(0, Math.max(0, y));
 renderFocus();
 readerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
-// footerPos is shelf-only now; don't leave the shelf status under the AI pane.
-if (footerPos != null) footerPos.setText("");
+// Reader hides the global footer: clock + page position + AI status all
+// live in the panes' own bottom rows, on one line at the screen bottom.
+if (footerBar != null) footerBar.setVisibility(View.GONE);
+updateClock();
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).putLong(art.id + ":last", System.currentTimeMillis()).apply();
 renderTabs();
 if (explainNow) scheduleExplain();
@@ -3215,6 +3231,7 @@ if (rightScroll != null) rightScroll.scrollTo(0, 0);
 
 void renderFocus() {
 if (leftPane == null || rightPane == null || footerHints == null) return;
+if (aiClock != null) aiClock.setVisibility(aiFullscreen ? View.VISIBLE : View.GONE);
 leftPane.setBackground(null);
 rightPane.setBackground(null);
 float leftAlpha = focusRight && !aiFullscreen ? 0.82f : 1f;
