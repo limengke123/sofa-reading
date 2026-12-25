@@ -60,6 +60,10 @@ public final class Config {
         // "Free Endpoint" models are free; model field stays editable,
         // e.g. moonshotai/kimi-k3.1-pro. Needs proxy exit abroad.
         {"英伟达 NIM（免费）", TYPE_OPENAI, "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash"},
+        // Groq free plan (no card): very fast, but tight since the
+        // 2026-12 cut — 10 RPM / 100 req/day / 8K TPM per model.
+        // Model field editable, e.g. openai/gpt-oss-120b.
+        {"Groq（免费）", TYPE_OPENAI, "https://api.groq.com/openai/v1", "qwen/qwen3.8-27b"},
         {"自定义 OpenAI 兼容", TYPE_OPENAI, "", ""},
     };
 
@@ -254,7 +258,10 @@ public final class Config {
     }
 
     static void migratePresetIndicesV3(SharedPreferences prefs) {
-        if (prefs.getBoolean("ai_pool_idx_v3", false)) return;
+        if (prefs.getBoolean("ai_pool_idx_v3", false)) {
+            migratePresetIndicesV4(prefs);
+            return;
+        }
         SharedPreferences.Editor e = prefs.edit().putBoolean("ai_pool_idx_v3", true);
         for (String field : new String[]{"ai_type_", "ai_url_", "ai_model_", "ai_key_"}) {
             String v = prefs.getString(field + "Gemini", null);
@@ -286,6 +293,29 @@ public final class Config {
         }
         int edit = prefs.getInt("ai_edit_preset", -1);
         if (edit >= 8) e.putInt("ai_edit_preset", edit + 1);
+        e.apply();
+        migratePresetIndicesV4(prefs);
+    }
+
+    // Groq inserted before 自定义: old index 9 (自定义) becomes 10.
+    static void migratePresetIndicesV4(SharedPreferences prefs) {
+        if (prefs.getBoolean("ai_pool_idx_v4", false)) return;
+        SharedPreferences.Editor e = prefs.edit().putBoolean("ai_pool_idx_v4", true);
+        String raw = prefs.getString("ai_pool", null);
+        if (raw != null) {
+            StringBuilder sb = new StringBuilder();
+            for (String part : raw.split(",")) {
+                try {
+                    int i = Integer.parseInt(part.trim());
+                    if (i >= 9) i += 1;
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(i);
+                } catch (Exception ignored) {}
+            }
+            e.putString("ai_pool", sb.toString());
+        }
+        int edit = prefs.getInt("ai_edit_preset", -1);
+        if (edit >= 9) e.putInt("ai_edit_preset", edit + 1);
         e.apply();
     }
 

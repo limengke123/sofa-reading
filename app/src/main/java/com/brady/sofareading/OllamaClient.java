@@ -258,6 +258,11 @@ body.put("reasoning_effort", "low");
 // 3.7/3.8 Flash reject it, so only send minimal to lite models.
 body.put("reasoning_effort",
 provider.model.contains("flash-lite") ? "minimal" : "low");
+} else if (provider.baseUrl.contains("api.groq.com")) {
+// Qwen3.8 on Groq accepts reasoning_effort=none (no reasoning
+// tokens, saves the tight 8K TPM budget); GPT-OSS only low+.
+body.put("reasoning_effort",
+provider.model.contains("qwen") ? "none" : "low");
 }
 body.put("messages", messages(paragraph, sentence, title, section, lang));
 HttpURLConnection conn = post("/chat/completions", body, true);
