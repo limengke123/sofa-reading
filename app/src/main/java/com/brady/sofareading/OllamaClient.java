@@ -249,6 +249,15 @@ body.put("thinking", new JSONObject().put("type", "disabled"));
 // ModelScope Qwen models are hybrid-thinking; same reasoning as above.
 // Top-level enable_thinking is the documented API-Inference switch.
 body.put("enable_thinking", false);
+} else if (provider.baseUrl.contains("integrate.api.nvidia.com")) {
+// GLM-5.3 on NIM always reasons and rejects enable_thinking;
+// reasoning_effort=low is its documented floor (low/high/max).
+body.put("reasoning_effort", "low");
+} else if (provider.baseUrl.contains("generativelanguage.googleapis.com")) {
+// Gemini 3+ cannot disable thinking. Flash-Lite accepts minimal;
+// 3.7/3.8 Flash reject it, so only send minimal to lite models.
+body.put("reasoning_effort",
+provider.model.contains("flash-lite") ? "minimal" : "low");
 }
 body.put("messages", messages(paragraph, sentence, title, section, lang));
 HttpURLConnection conn = post("/chat/completions", body, true);

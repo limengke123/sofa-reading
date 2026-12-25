@@ -44,7 +44,10 @@ public final class Config {
         {"DeepSeek", TYPE_OPENAI, "https://api.deepseek.com/v1", "deepseek-chat"},
         {"通义千问", TYPE_OPENAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
         {"OpenAI", TYPE_OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"},
-        {"Gemini", TYPE_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"},
+        // Gemini free tier (AI Studio key, no card; needs a proxy exit in
+        // a supported region). Flash-Lite: ~500 req/day observed 2026-12.
+        // Model field editable, e.g. gemini-3.8-flash (stronger, lower quota).
+        {"Gemini（免费）", TYPE_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite"},
         // Zhipu: glm-4.7-flash is the free tier (domestic direct, no card).
         // Do not rename to glm-5.3-flash / glm-4.7-flashx: those are paid.
         {"智谱 GLM（免费）", TYPE_OPENAI, "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash"},
@@ -52,6 +55,11 @@ public final class Config {
         // (Qwen4-35B-A3B = 1/call as of 2026-12). Catalog churns; the model
         // field stays editable, e.g. deepseek-ai/DeepSeek-V4.1-Flash-1017.
         {"魔搭 ModelScope（免费）", TYPE_OPENAI, "https://api-inference.modelscope.cn/v1", "Qwen/Qwen4-35B-A3B"},
+        // NVIDIA NIM free endpoints (Developer Program key, no card;
+        // ~40 RPM / 10k req/day published). Catalog churns and only
+        // "Free Endpoint" models are free; model field stays editable,
+        // e.g. moonshotai/kimi-k3.1-pro. Needs proxy exit abroad.
+        {"英伟达 NIM（免费）", TYPE_OPENAI, "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash"},
         {"自定义 OpenAI 兼容", TYPE_OPENAI, "", ""},
     };
 
@@ -154,6 +162,7 @@ public final class Config {
         public String shortName() {
             return name.replace("（免费）", "").replace(" (Mac)", "")
                     .replace("智谱 GLM", "智谱").replace("魔搭 ModelScope", "魔搭")
+                    .replace("英伟达 NIM", "英伟达")
                     .replace("自定义 OpenAI 兼容", "自定义");
         }
     }
@@ -220,7 +229,10 @@ public final class Config {
      *  Pool membership and the edit target persist preset indices, so
      *  remap stored indices >= 6 once; 0-5 are unchanged. */
     static void migratePresetIndices(SharedPreferences prefs) {
-        if (prefs.getBoolean("ai_pool_idx_v2", false)) return;
+        if (prefs.getBoolean("ai_pool_idx_v2", false)) {
+            migratePresetIndicesV3(prefs);
+            return;
+        }
         SharedPreferences.Editor e = prefs.edit().putBoolean("ai_pool_idx_v2", true);
         String raw = prefs.getString("ai_pool", null);
         if (raw != null) {
@@ -237,6 +249,43 @@ public final class Config {
         }
         int edit = prefs.getInt("ai_edit_preset", -1);
         if (edit >= 6) e.putInt("ai_edit_preset", edit + 2);
+        e.apply();
+        migratePresetIndicesV3(prefs);
+    }
+
+    static void migratePresetIndicesV3(SharedPreferences prefs) {
+        if (prefs.getBoolean("ai_pool_idx_v3", false)) return;
+        SharedPreferences.Editor e = prefs.edit().putBoolean("ai_pool_idx_v3", true);
+        for (String field : new String[]{"ai_type_", "ai_url_", "ai_model_", "ai_key_"}) {
+            String v = prefs.getString(field + "Gemini", null);
+            if (v != null && prefs.getString(field + "Gemini（免费）", null) == null) {
+                // Old default model is deprecated/routed; let the new
+                // preset default apply instead of carrying it over.
+                if (!(field.equals("ai_model_") && v.equals("gemini-2.5-flash"))) {
+                    e.putString(field + "Gemini（免费）", v);
+                }
+            }
+        }
+        if (prefs.contains("ai_priority_Gemini")
+                && !prefs.contains("ai_priority_Gemini（免费）")) {
+            e.putInt("ai_priority_Gemini（免费）",
+                    prefs.getInt("ai_priority_Gemini", PRIORITY_NORMAL));
+        }
+        String raw = prefs.getString("ai_pool", null);
+        if (raw != null) {
+            StringBuilder sb = new StringBuilder();
+            for (String part : raw.split(",")) {
+                try {
+                    int i = Integer.parseInt(part.trim());
+                    if (i >= 8) i += 1;
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(i);
+                } catch (Exception ignored) {}
+            }
+            e.putString("ai_pool", sb.toString());
+        }
+        int edit = prefs.getInt("ai_edit_preset", -1);
+        if (edit >= 8) e.putInt("ai_edit_preset", edit + 1);
         e.apply();
     }
 
