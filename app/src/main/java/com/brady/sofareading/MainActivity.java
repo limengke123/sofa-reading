@@ -252,6 +252,7 @@ final List<String> tocNames = new ArrayList<>();
 final List<Integer> tocParas = new ArrayList<>();
 boolean settingsOpen = false;
 boolean settingsInPool = false;
+boolean settingsInPoolDetail = false;
 boolean settingsInStats = false;
 int settingsSubPage = 0; // 0 main, 1 reading, 2 NAS (pool/stats use the flags above)
 List<CacheDb.Stat> settingsStats = new ArrayList<>();
@@ -274,6 +275,8 @@ LoadingView loadingView;
 ScrollView paraScroll, rightScroll;
 TextView[] tabViews = new TextView[2];
 TextView poolStatus;
+View leftFocusBar, rightFocusBar;
+boolean shownReaderHint = false, shownAiHint = false;
 static final String[] TABS = {"拆解", "翻译·扩展"};
 
 boolean inReader = false;
@@ -459,6 +462,24 @@ return new LinearLayout.LayoutParams(w, h, weight);
 }
 int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density);}
 
+/** Thin always-visible scrollbar for lists/panes that scroll past the
+ *  screen (settings, TOC, AI pane): without it there is no cue that
+ *  more content exists below. Reading/shelf stay clean. */
+void slimScrollbar(ScrollView sv) {
+sv.setVerticalScrollBarEnabled(true);
+sv.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+sv.setScrollbarFadingEnabled(false);
+if (android.os.Build.VERSION.SDK_INT >= 29) {
+GradientDrawable thumb = bg(ACCENT, dp(2), 0);
+thumb.setSize(dp(4), dp(48));
+thumb.setAlpha(170);
+sv.setVerticalScrollbarThumbDrawable(thumb);
+GradientDrawable track = bg(LINE, dp(2), 0);
+track.setSize(dp(4), dp(48));
+sv.setVerticalScrollbarTrackDrawable(track);
+}
+}
+
 View buildUi() {
 LinearLayout root = new LinearLayout(this);
 root.setOrientation(LinearLayout.VERTICAL);
@@ -482,9 +503,13 @@ shelfView = new LinearLayout(this);
 shelfView.setOrientation(LinearLayout.VERTICAL);
 shelfView.setPadding(0, dp(10), 0, 0);
 shelfView.setClipChildren(false);
+TextView shelfTitle = tv("沙发精读", 24, TEXT);
+shelfTitle.setTypeface(Typeface.DEFAULT_BOLD);
+shelfTitle.setPadding(dp(22), 0, dp(22), dp(2));
+shelfView.addView(shelfTitle);
 cardsBox = new LinearLayout(this);
 cardsBox.setOrientation(LinearLayout.VERTICAL);
-cardsBox.setPadding(dp(22), dp(14), dp(22), dp(28));
+cardsBox.setPadding(dp(22), dp(10), dp(22), dp(28));
 cardsBox.setClipToPadding(false);
 shelfScroll = new ScrollView(this);
 shelfScroll.setVerticalScrollBarEnabled(false);
@@ -510,9 +535,12 @@ sectionTitle.setTypeface(Typeface.DEFAULT_BOLD);
 sectionTitle.setSingleLine(true);
 sectionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
 readerHeader.addView(sectionTitle, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-readerMeta = tv("", 15, MUTED);
-readerHeader.addView(readerMeta);
 left.addView(readerHeader);
+leftFocusBar = new View(this);
+leftFocusBar.setBackgroundColor(ACCENT);
+LinearLayout.LayoutParams lfbLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), 0);
+lfbLp.topMargin = dp(6);
+left.addView(leftFocusBar, lfbLp);
 paraScroll = new ScrollView(this);
 paraScroll.setVerticalScrollBarEnabled(false);
 paraText = tv("", 27, TEXT);
@@ -556,13 +584,18 @@ tabViews[i].setPadding(dp(18), dp(8), dp(18), dp(8));
 tabs.addView(tabViews[i]);
 }
 right.addView(tabs);
+rightFocusBar = new View(this);
+rightFocusBar.setBackgroundColor(LINE);
+LinearLayout.LayoutParams rfbLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), 0);
+rfbLp.topMargin = dp(4);
+right.addView(rightFocusBar, rfbLp);
 loadingView = new LoadingView(this);
 loadingView.setVisibility(View.GONE);
 LinearLayout.LayoutParams loadLp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(104), 0);
-loadLp.topMargin = dp(14);
+loadLp.topMargin = dp(10);
 right.addView(loadingView, loadLp);
 rightScroll = new ScrollView(this);
-rightScroll.setVerticalScrollBarEnabled(false);
+slimScrollbar(rightScroll);
 rightText = tv("", aiFontSize + (aiFullscreen ? 3 : 0), TEXT);
 rightText.setLineSpacing(0, lineSpacing);
 rightText.setLetterSpacing(0.005f);
@@ -570,7 +603,7 @@ rightText.setIncludeFontPadding(false);
 rightText.setPadding(dp(8), dp(6), dp(8), dp(40));
 rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-// AI generation info (model / 生成中 / 预取) at the AI pane's bottom-right,
+// AI generation info (model / 生成中 / 提前生成) at the AI pane's bottom-right,
 // same row height as the reading pane's clock/page row so the two lines
 // align; the tab row stays clean. aiClock only shows in AI fullscreen,
 // when the reading pane (with the clock) is hidden.
@@ -581,7 +614,7 @@ aiClock.setSingleLine(true);
 aiClock.setVisibility(View.GONE);
 aiFoot.addView(aiClock);
 aiFoot.addView(new View(this), lp(0, 1, 1));
-poolStatus = tv("", 13, DIM);
+poolStatus = tv("", 15, MUTED);
 poolStatus.setSingleLine(true);
 poolStatus.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
 poolStatus.setMaxWidth(dp(640));
@@ -611,7 +644,11 @@ footerHints = tv("", 17, MUTED);
 updateClock();
 ui.removeCallbacks(clockTick);
 ui.postDelayed(clockTick, 15000);
-footer.addView(footerHints, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+footer.addView(footerHints);
+footer.addView(new View(this), lp(0, 1, 1));
+TextView shelfHint = tv("OK 打开 · 长按移除 · 菜单 设置", 14, DIM);
+footer.addView(shelfHint);
+footer.addView(new View(this), lp(0, 1, 1));
 footerPos = tv("", 16, TEXT);
 footer.addView(footerPos);
 root.addView(footer);
@@ -629,13 +666,13 @@ settingsView.setVisibility(View.GONE);
 settingsTitle = tv("设置", 30, TEXT);
 settingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
 settingsView.addView(settingsTitle);
-settingsHint = tv("", 15, MUTED);
+settingsHint = tv("", 16, MUTED);
 settingsHint.setPadding(0, dp(8), 0, dp(14));
 settingsView.addView(settingsHint);
 settingsRows = new LinearLayout(this);
 settingsRows.setOrientation(LinearLayout.VERTICAL);
 settingsScroll = new ScrollView(this);
-settingsScroll.setVerticalScrollBarEnabled(false);
+slimScrollbar(settingsScroll);
 settingsScroll.addView(settingsRows);
 settingsView.addView(settingsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -654,13 +691,13 @@ tocView.setVisibility(View.GONE);
 TextView tocTitle = tv("目录", 28, TEXT);
 tocTitle.setTypeface(Typeface.DEFAULT_BOLD);
 tocView.addView(tocTitle);
-TextView tocHint = tv("↑↓ 选章（长按加速）　OK 跳转　← 关闭", 15, MUTED);
+TextView tocHint = tv("↑↓ 选章 · OK 跳转 · 返回关闭", 15, MUTED);
 tocHint.setPadding(0, dp(6), 0, dp(18));
 tocView.addView(tocHint);
 tocRows = new LinearLayout(this);
 tocRows.setOrientation(LinearLayout.VERTICAL);
 tocScroll = new ScrollView(this);
-tocScroll.setVerticalScrollBarEnabled(false);
+slimScrollbar(tocScroll);
 tocScroll.addView(tocRows);
 tocView.addView(tocScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 FrameLayout.LayoutParams tocLp = new FrameLayout.LayoutParams(dp(580),
@@ -763,24 +800,13 @@ LinearLayout.LayoutParams ruleLp = lp(dp(34), dp(3), 0);
 ruleLp.bottomMargin = dp(10);
 coverTexts.addView(rule, ruleLp);
 String coverFoot = !downloaded ? "NAS 书库"
-: (a.author == null || a.author.isEmpty() ? "精读文章" : a.author);
-TextView foot = tv(coverFoot, 12, 0xCCFFFFFF);
+: (a.author == null || a.author.isEmpty() ? "内置" : a.author);
+TextView foot = tv(coverFoot, 13, 0xCCFFFFFF);
 foot.setSingleLine(true);
 foot.setEllipsize(android.text.TextUtils.TruncateAt.END);
 coverTexts.addView(foot);
 coverFrame.addView(coverTexts, new FrameLayout.LayoutParams(
 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-}
-if (downloaded && pct > 0) {
-TextView badge = tv(pct + "%", 12, 0xFFFFFFFF);
-badge.setTypeface(Typeface.DEFAULT_BOLD);
-badge.setPadding(dp(8), dp(2), dp(8), dp(2));
-badge.setBackground(bg(0xB3000000, dp(999), 0));
-FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
-ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-Gravity.BOTTOM | Gravity.END);
-badgeLp.rightMargin = dp(8); badgeLp.bottomMargin = dp(8);
-coverFrame.addView(badge, badgeLp);
 }
 FrameLayout coverWrap = new FrameLayout(this);
 if (focused) {
@@ -788,7 +814,7 @@ coverWrap.setScaleX(1.06f);
 coverWrap.setScaleY(1.06f);
 coverWrap.setElevation(dp(18));
 }
-card.setAlpha(focused ? 1f : 0.62f);
+card.setAlpha(focused ? 1f : 0.8f);
 coverWrap.addView(coverFrame, new FrameLayout.LayoutParams(
 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 card.addView(coverWrap, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(228), 0));
@@ -819,10 +845,10 @@ Integer markCount = markCounts.get(a.id);
 int marks = markCount == null ? 0 : markCount;
 String meta = !downloaded
 ? "未下载" + (a.remoteSize > 0 ? " · " + String.format("%.1f MB", a.remoteSize / 1048576f) : "")
-: (savedPara > 0 ? "继续第 " + (savedPara + 1) + " 段"
+: (savedPara > 0 ? "读到第 " + (savedPara + 1) + " 段"
 : totalParas > 0 ? "未开始" : "已下载")
 + (marks > 0 ? " · 标记 " + marks + " 句" : "");
-TextView metaView = tv(meta, 12, focused ? ACCENT : MUTED);
+TextView metaView = tv(meta, 14, focused ? ACCENT : MUTED);
 metaView.setSingleLine(true);
 metaView.setEllipsize(android.text.TextUtils.TruncateAt.END);
 metaView.setPadding(0, dp(2), 0, 0);
@@ -949,7 +975,7 @@ toast("已移除《" + target.title + "》");
 void openArticle() {
 if (articles.isEmpty()) return;
 Article target = articles.get(Math.min(focusIdx, articles.size() - 1));
-if (!openingBookId.isEmpty()) { toast("正在打开上一本书…"); return; }
+if (!openingBookId.isEmpty()) { toast("正在打开…"); return; }
 if (target.paras.isEmpty() && target.localPath != null) {
 openLocalBook(target);
 return;
@@ -988,6 +1014,11 @@ prefs.edit().putBoolean(art.id + ":lang_notified", true).apply();
 toast("已识别为" + OllamaClient.langName(effLang) + "，按" + OllamaClient.langName(effLang) + "语法拆解（设置里可改）");
 }
 renderPara(true);
+if (!shownReaderHint) {
+shownReaderHint = true;
+toast(aiPanelOn ? "↑↓ 换句 · → 看拆解 · OK 全屏 · ← 目录"
+: "↑↓ 换句 · OK 全屏 · ← 目录 · 菜单 设置", 4500);
+}
 }
 
 /** A downloaded book may be on the shelf as catalog metadata only; parse
@@ -1092,8 +1123,8 @@ return e == null ? null : e.body;
 String sourceLabel(String provider, String model, long durMs) {
 String who = model != null && !model.isEmpty() ? model
 : provider != null && !provider.isEmpty()
-? provider.replace("（免费）", "").replace(" (Mac)", "") : "";
-if (who.isEmpty()) return "旧缓存 · 来源未知";
+? Config.displayName(provider) : "";
+if (who.isEmpty()) return "缓存 · 旧版生成";
 String label = who + " 生成";
 if (durMs > 0) label += " · " + String.format(Locale.US, "%.1fs", durMs / 1000f);
 return label;
@@ -1123,7 +1154,6 @@ return t.isEmpty() || t.equals("原文") || t.equals("正文")
 void renderPara(boolean explainNow) {
 Para p = art.paras.get(para);
 sectionTitle.setText(art.title + (p.heading || isGenericSection(p.section) || p.section.equals(art.title) ? "" : "  ·  " + p.section));
-if (readerMeta != null) readerMeta.setText(Math.round((para + 1) * 100f / art.paras.size()) + "%");
 if (progressTrack != null) {
 progressTrack.setVisibility(View.VISIBLE);
 progressTrack.post(() -> {
@@ -1201,8 +1231,8 @@ paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
 renderFocus();
-readerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
-+ (sent + 1) + " / " + p.sentences.size() + " 句");
+readerPos.setText((para + 1) + "/" + art.paras.size() + " 段 · "
++ (sent + 1) + "/" + p.sentences.size() + " 句");
 // Reader hides the global footer: clock + page position + AI status all
 // live in the panes' own bottom rows, on one line at the screen bottom.
 if (footerBar != null) footerBar.setVisibility(View.GONE);
@@ -1299,7 +1329,7 @@ hh.spanStart = lineStart; hh.spanEnd = lineEnd;
 out.setSpan(hh, lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (isQuote || isExample) {
 out.setSpan(new android.text.style.LeadingMarginSpan.Standard(dp(18), dp(18)), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new BackgroundColorSpan(PANEL2), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+out.setSpan(new android.text.style.QuoteSpan(ACCENT), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 out.setSpan(new ForegroundColorSpan(TEXT), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 } else if (isBullet || isNumbered) {
 out.setSpan(new android.text.style.LeadingMarginSpan.Standard(dp(8), dp(28)), lineStart, lineEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1322,7 +1352,6 @@ if (end > i + 2) {
 int start = out.length();
 appendInline(out, s.substring(i + 2, end));
 out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new ForegroundColorSpan(ACCENT2), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 i = end + 2;
 continue;
 }
@@ -1334,10 +1363,6 @@ if (end > i + 1) {
 int start = out.length();
 out.append(s.substring(i + 1, end));
 out.setSpan(new android.text.style.TypefaceSpan("monospace"), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-HighlightSpan hc = new HighlightSpan(PANEL2, dp(5), dp(5));
-hc.spanStart = start; hc.spanEnd = out.length();
-out.setSpan(hc, start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-out.setSpan(new ForegroundColorSpan(ACCENT), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 i = end + 1;
 continue;
 }
@@ -1377,9 +1402,16 @@ i++;
 // sentence waits for the first model to finish (the current sentence
 // goes to the fastest free model by recent average latency; prefetch
 // prefers the slowest free model, keeping fast ones available).
-// Jobs that fall out of the window (user flipped past / jumped away,
-// provider unchecked or edited, language changed) are cancelled and the
-// model returns to the pool. Failures cool that model down and the task
+// A job already in flight is never cancelled just because the user
+// flipped past it: the request is already spent, so it runs to
+// completion and lands in the cache (flipping back then hits cache, or
+// reattaches to the still-streaming partial). Only a job from another
+// article, a provider unchecked/edited, a language change, or an
+// explicit regenerate cancels it; leaving the reader / fullscreen /
+// panel-off still cancel everything via cancelAllAi. The trade-off the
+// user chose: if every pooled model is busy finishing flipped-past
+// sentences, the current sentence waits for the first one to free up.
+// Failures cool that model down and the task
 // goes back to the queue for another model; the current sentence only
 // shows an error after every pooled model has failed it once. The cache
 // stays model-agnostic.
@@ -1454,10 +1486,14 @@ text = cur.provider.model + " 生成中";
 text = currentSourceLabel;
 } else if (inReader && aiPanelOn && !readerFullscreen && art != null
 && cachedExplanation(para, sent) == null) {
-text = aiJobs.isEmpty() ? "排队中" : "排队中 · " + aiJobs.size() + " 个模型忙";
+text = aiJobs.isEmpty() ? "等模型恢复…" : "等模型空出来";
 }
 if (prefetchRunning > 0) {
-text += (text.isEmpty() ? "" : " · ") + "预取 " + prefetchRunning;
+text += (text.isEmpty() ? "" : " · ") + "提前生成 " + prefetchRunning + " 句";
+}
+if (loadingView != null && loadingView.getVisibility() == View.VISIBLE) {
+loadingView.label = cur != null ? cur.provider.shortName() + " 正在拆解…"
+: aiJobs.isEmpty() ? "等模型恢复…" : "等模型空出来…";
 }
 }
 poolStatus.setText(text);
@@ -1499,18 +1535,22 @@ synchronized (aiLock) { running = jobForLocked(para, sent); }
 setCurrentExplanation(running != null ? running.partial : "", false,
 running != null ? sourceLabel(running.provider.name, running.provider.model, 0) : "");
 setLoading(running == null || running.partial.isEmpty());
+if (loadingView != null) {
+loadingView.label = running != null
+? running.provider.shortName() + " 正在拆解…" : "正在拆解…";
+}
 }
 renderTabs();
-// Debounce the queue rebuild: flipping fast does not start or cancel
-// requests for every sentence passed; the settled position rebuilds the
-// queue (keeps in-window jobs, cancels the rest, free models pull work).
+// Debounce the queue rebuild: flipping fast does not start requests
+// for every sentence passed; the settled position rebuilds the queue
+// (in-flight jobs keep running into the cache, free models pull work).
 ui.postDelayed(() -> { if (gen == generation && inReader) refreshAiWindow(false); }, 350);
 }
 
 void regenerateExplain() {
-if (!aiPanelOn) { toast("AI 面板已关闭"); return; }
+if (!aiPanelOn) { toast("AI 拆解已隐藏，在设置里打开"); return; }
 if (Config.pool(prefs).isEmpty()) {
-toast("模型池里没有可用模型（检查勾选和 Key）");
+toast("没有可用的 AI 模型，去设置里勾选并填 Key");
 return;
 }
 rightManuallyScrolled = false;
@@ -1537,7 +1577,7 @@ for (AiJob job : new ArrayList<>(aiJobs)) cancelJobLocked(job);
 if (cachedExplanation(para, sent) == null) {
 String sample = sampleExplanation(para, sent);
 setCurrentExplanation(sample != null ? sample
-: "\u3010拆解\u3011\n模型池里没有可用模型。按遥控器菜单键打开设置，勾选模型并填好 Key。",
+: "\u3010拆解\u3011\n还没有可用的 AI 模型。按遥控器菜单键打开设置，勾选一家并填好 Key。",
 sample != null, sample != null ? "内置示例" : "");
 setLoading(false);
 renderTabs();
@@ -1568,14 +1608,12 @@ queue.add(new int[]{p, s, 0});
 found++;
 }
 }
-// Cancel running jobs that fell out of the queue, belong to another
-// article, run on a model since unchecked/edited, use a stale language,
-// or are being regenerated. In-queue jobs are never preempted.
+// Keep every in-flight job of this article running to completion and
+// into the cache, even ones the user flipped past and that fell out of
+// the queue. Cancel only jobs from another article, on a model since
+// unchecked/edited, in a stale language, or being regenerated.
 for (AiJob job : new ArrayList<>(aiJobs)) {
-boolean keep = false;
-for (int[] d : queue) {
-if (job.artId.equals(art.id) && job.p == d[0] && job.s == d[1]) keep = true;
-}
+boolean keep = job.artId.equals(art.id);
 boolean providerInPool = false;
 for (Config.Provider provider : pool) {
 if (job.provider.sameAs(provider)) providerInPool = true;
@@ -2134,9 +2172,9 @@ if (announce) toast(found.isEmpty() ? "NAS 文件夹里没找到 EPUB" : "扫描
 } catch (Exception e) {
 ui.post(() -> {
 // Keep showing the cached catalog; a failed scan must not empty the shelf.
-nasStatus = "NAS 未连接：" + e.getMessage();
+nasStatus = "NAS 连不上：" + e.getMessage();
 scheduleShelfRefresh(false);
-if (announce) toast("扫描失败：" + e.getMessage());
+if (announce) toast("扫描没成功：" + e.getMessage());
 });
 }
 });
@@ -2162,7 +2200,7 @@ java.net.HttpURLConnection c = openNas(target.remoteUrl);
 c.setRequestProperty("Authorization", nasAuth());
 c.setConnectTimeout(8000);
 c.setReadTimeout(30000);
-if (c.getResponseCode() >= 400) throw new Exception("下载失败，NAS 返回 " + c.getResponseCode());
+if (c.getResponseCode() >= 400) throw new Exception("下载没成功（NAS 返回 " + c.getResponseCode() + "）");
 long total = c.getContentLengthLong();
 if (total <= 0) total = target.remoteSize;
 long done = 0;
@@ -2194,7 +2232,6 @@ Article merged = mergeArticle(parsed);
 saveCatalogCache();
 if (merged == null) { toast("这本书已被移除"); return; }
 focusIdx = articles.indexOf(merged);
-toast("下载完成，共 " + parsed.paras.size() + " 段");
 openArticle();
 });
 } catch (Exception e) {
@@ -2214,8 +2251,8 @@ toast("打开失败：" + e.getMessage());
 // ---------- settings ----------
 static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 "", "", "", "", "", "",
-"AI 右侧面板", "原文字号", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
-"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "", "AI 字号", "生成统计"};
+"显示 AI 拆解", "正文字号", "字体", "主题", "行距", "分屏比例", "提前生成", "精读语言",
+"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "重新扫描", "", "拆解字号", "生成记录"};
 
 // Settings main page is just three submenu entries; each submenu holds
 // its own rows. There is no save button: every change applies and
@@ -2224,19 +2261,22 @@ static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 static final int ROW_POOL_ENTRY = -1;
 static final int ROW_READING_ENTRY = -2;
 static final int ROW_NAS_ENTRY = -3;
-static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY, ROW_READING_ENTRY, ROW_NAS_ENTRY};
+static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY, 28, ROW_READING_ENTRY, ROW_NAS_ENTRY};
 static final int[] SETTINGS_READING_ROWS = {13, 14, 27, 15, 16, 17, 18, 19, 20};
 static final int[] SETTINGS_NAS_ROWS = {21, 22, 23, 24, 25};
 // Editor rows live far away from preset indices: preset rows are
 // 0..PRESETS.length-1 and grow as presets are added (v0.13.1 added
 // 智谱/魔搭 and silently shadowed the old editor rows 7/8).
-static final int ROW_EDIT_ENTRY = 100;
 static final int ROW_EDIT_TYPE = 101;
 static final int ROW_EDIT_URL = 102;
 static final int ROW_EDIT_MODEL = 103;
 static final int ROW_EDIT_KEY = 104;
 static final int ROW_EDIT_TEST = 105;
 static final int ROW_EDIT_PRIORITY = 106;
+static final int ROW_EDIT_ENABLED = 107;
+// One provider's detail page: enable switch first, then its config.
+static final int[] POOL_DETAIL_ROWS = {ROW_EDIT_ENABLED, ROW_EDIT_TYPE,
+ROW_EDIT_URL, ROW_EDIT_MODEL, ROW_EDIT_KEY, ROW_EDIT_PRIORITY, ROW_EDIT_TEST};
 int[] poolRows() {
 int n = Config.PRESETS.length;
 // Order is computed once when the pool page opens and frozen while it is
@@ -2256,16 +2296,8 @@ return pa != pb ? pb - pa : a - b;
 poolOrderCache = new int[n];
 for (int i = 0; i < n; i++) poolOrderCache[i] = order[i];
 }
-int[] rows = new int[n + 8];
+int[] rows = new int[n];
 for (int i = 0; i < n; i++) rows[i] = poolOrderCache[i];
-rows[n] = ROW_EDIT_ENTRY;
-rows[n + 1] = ROW_EDIT_TYPE;
-rows[n + 2] = ROW_EDIT_URL;
-rows[n + 3] = ROW_EDIT_MODEL;
-rows[n + 4] = ROW_EDIT_KEY;
-rows[n + 5] = ROW_EDIT_PRIORITY;
-rows[n + 6] = ROW_EDIT_TEST;
-rows[n + 7] = 28;
 return rows;
 }
 /** Pool list ordering: connected models float to the top. */
@@ -2278,6 +2310,7 @@ if (ready) return 2;
 return 3;
 }
 int[] settingsPageRows() {
+if (settingsInPoolDetail) return POOL_DETAIL_ROWS;
 if (settingsInPool) return poolRows();
 if (settingsSubPage == 1) return SETTINGS_READING_ROWS;
 if (settingsSubPage == 2) return SETTINGS_NAS_ROWS;
@@ -2309,30 +2342,49 @@ int idx = 0;
 for (int i = 0; i < rows.length; i++) if (rows[i] == settingsFocus) idx = i;
 idx = Math.max(0, Math.min(rows.length - 1, idx + delta));
 settingsFocus = rows[idx];
-if (settingsInPool && settingsFocus >= 0
-&& settingsFocus < Config.PRESETS.length
-&& Config.presetIndex() != settingsFocus) {
-Config.save(prefs);
-Config.applyPreset(settingsFocus, prefs);
-Config.save(prefs);
-}
 renderSettings();
 }
 void enterPoolSettings() {
 settingsInPool = true;
+settingsInPoolDetail = false;
 settingsInStats = false;
 poolOrderCache = null; // fresh sort on entry, then frozen (see poolRows)
 settingsFocus = poolRows()[0];
-Config.save(prefs);
-Config.applyPreset(settingsFocus, prefs);
-Config.save(prefs);
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+/** OK on a model opens its own detail page; the edit target is set
+ *  here, once, instead of following focus through the list. */
+void openPoolDetail(int idx) {
+Config.save(prefs);
+Config.applyPreset(idx, prefs);
+Config.save(prefs);
+settingsInPoolDetail = true;
+settingsFocus = ROW_EDIT_ENABLED;
+if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
+renderSettings();
+}
+void exitPoolDetail() {
+Config.save(prefs);
+settingsInPoolDetail = false;
+settingsFocus = Config.presetIndex();
+renderSettings();
+}
+void togglePresetEnabled(int idx) {
+boolean on = !Config.isEnabled(idx, prefs);
+if (!Config.setEnabled(idx, on, prefs)) {
+toast("至少留一家模型");
+} else {
+Config.save(prefs);
+if (inReader) refreshAiWindow(false);
+}
 renderSettings();
 }
 void exitPoolSettings() {
 Config.save(prefs);
 poolOrderCache = null;
 settingsInPool = false;
+settingsInPoolDetail = false;
 settingsInStats = false;
 settingsFocus = ROW_POOL_ENTRY;
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
@@ -2340,6 +2392,8 @@ renderSettings();
 }
 void enterStatsSettings() {
 settingsInStats = true;
+settingsInPool = false;
+settingsInPoolDetail = false;
 settingsStats = cache.generationStats();
 settingsFocus = 0;
 if (settingsScroll != null) settingsScroll.scrollTo(0, 0);
@@ -2357,27 +2411,27 @@ int enabled = 0;
 for (int i = 0; i < Config.PRESETS.length; i++) {
 if (Config.isEnabled(i, prefs)) enabled++;
 }
-return enabled > 0 ? "已勾选 · 未填 Key ›" : "无可用模型 ›";
+return enabled > 0 ? "已勾选，但还不能用 ›" : "还没选模型 ›";
 }
 StringBuilder names = new StringBuilder();
 for (int i = 0; i < pool.size() && i < 2; i++) {
 if (names.length() > 0) names.append("、");
 names.append(pool.get(i).shortName());
 }
-if (pool.size() > 2) return pool.size() + " 个可用 · " + names + "… ›";
+if (pool.size() > 2) return pool.size() + " 家可用 · " + names + "… ›";
 return names + " ›";
 }
 
 String settingLabel(int row) {
-if (row == ROW_POOL_ENTRY) return "AI 模型池";
+if (row == ROW_POOL_ENTRY) return "AI 模型";
 if (row == ROW_READING_ENTRY) return "阅读设置";
 if (row == ROW_NAS_ENTRY) return "NAS 书库";
 if (row >= 0 && row < Config.PRESETS.length) {
-return (Config.isEnabled(row, prefs) ? "✓ " : "○ ") + Config.PRESETS[row][0];
+return (Config.isEnabled(row, prefs) ? "✓ " : "○ ") + Config.displayName(Config.PRESETS[row][0]);
 }
 switch (row) {
-case ROW_EDIT_ENTRY: return "正在编辑";
-case ROW_EDIT_TYPE: return "接口类型";
+case ROW_EDIT_ENABLED: return "启用";
+case ROW_EDIT_TYPE: return "接口格式";
 case ROW_EDIT_URL: return "Base URL";
 case ROW_EDIT_MODEL: return "模型";
 case ROW_EDIT_KEY: return "API Key";
@@ -2387,20 +2441,30 @@ default: return SETTING_LABELS[row];
 }
 }
 
+/** Relative word for a font size, so the number means something from
+ *  the couch: thresholds are [小|偏小|适中|大|特大] upper bounds. */
+String sizeWord(int size, int s, int ms, int m, int l) {
+return size <= s ? "小" : size <= ms ? "偏小" : size <= m ? "适中"
+: size <= l ? "大" : "特大";
+}
+
 String settingValue(int row) {
 if (row == ROW_POOL_ENTRY) return poolSummaryValue();
-if (row == ROW_READING_ENTRY) return "原文 " + fontSize + " · AI " + aiFontSize + " ›";
+if (row == ROW_READING_ENTRY) return "正文 " + fontSize + " · 拆解 " + aiFontSize + " ›";
 if (row == ROW_NAS_ENTRY) return nasHost.isEmpty() ? "未配置 ›" : nasHost + " ›";
 if (row >= 0 && row < Config.PRESETS.length) {
 Config.Provider provider = Config.presetProvider(row, prefs);
-if (!provider.usable()) return "未配置";
+if (!provider.usable()) return "还没填完 ›";
 String suffix = provider.priority == Config.PRIORITY_NORMAL ? ""
 : " · " + Config.priorityLabel(provider.priority);
-if (!provider.ready()) return provider.model + " · 未填 Key" + suffix;
-return provider.model + suffix;
+String free = Config.PRESETS[row][0].contains("（免费）")
+&& provider.model.equals(Config.PRESETS[row][3]) ? " · 免费额度" : "";
+if (!provider.ready()) return provider.model + " · 还没填 Key" + suffix + " ›";
+return provider.model + free + suffix + " ›";
 }
 switch (row) {
-case ROW_EDIT_ENTRY: return "‹ " + Config.providerName + " ›";
+case ROW_EDIT_ENABLED:
+return "‹ " + (Config.isEnabled(Config.presetIndex(), prefs) ? "已启用" : "已停用") + " ›";
 case ROW_EDIT_TYPE: return "‹ " + (Config.isOllama() ? "Ollama" : "OpenAI 兼容") + " ›";
 case ROW_EDIT_URL: return Config.baseUrl.isEmpty() ? "（未填）" : Config.baseUrl;
 case ROW_EDIT_MODEL: return Config.model.isEmpty() ? "（未填）" : Config.model;
@@ -2408,25 +2472,26 @@ case ROW_EDIT_KEY: return Config.apiKey.isEmpty() ? "（未填，本地模型不
 : "••••••••" + Config.apiKey.substring(Math.max(0, Config.apiKey.length() - 4));
 case ROW_EDIT_PRIORITY: return "‹ " + Config.priorityLabel(Config.priority) + " ›";
 case ROW_EDIT_TEST:
+if (testRunning) return "测试中…";
 return testStateKey.equals(testEditKey()) && !testStateText.isEmpty()
-? testStateText : "OK 测试正在编辑的这家";
-case 13: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
-case 14: return "‹ " + fontSize + " ›";
-case 27: return "‹ " + aiFontSize + " ›";
-case 15: return "‹ " + ("sans".equals(fontFamily) ? "无衬线 Atkinson" : "system".equals(fontFamily) ? "系统字体" : "衬线 Literata") + " ›";
-case 16: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色") + " ›";
-case 17: return "‹ " + String.format("%.2f", lineSpacing) + " ›";
+? "OK 重新测试" : "OK 开始测试";
+case 13: return "‹ " + (aiPanelOn ? "显示" : "隐藏") + " ›";
+case 14: return "‹ " + fontSize + " · " + sizeWord(fontSize, 19, 23, 27, 31) + " ›";
+case 27: return "‹ " + aiFontSize + " · " + sizeWord(aiFontSize, 15, 18, 21, 24) + " ›";
+case 15: return "‹ " + ("sans".equals(fontFamily) ? "无衬线" : "system".equals(fontFamily) ? "系统" : "衬线") + " ›";
+case 16: return "‹ " + (lightTheme ? "浅色（纸面）" : "深色（夜间）") + " ›";
+case 17: return "‹ " + String.format("%.2f", lineSpacing) + " 倍 ›";
 case 18: return "‹ 正文 " + splitLeft + "% · AI " + (100 - splitLeft) + "% ›";
-case 19: return "‹ " + (prefetchDepth == 0 ? "关" : "开 · 后" + prefetchDepth + "句") + " ›";
+case 19: return "‹ " + (prefetchDepth == 0 ? "关" : "后面 " + prefetchDepth + " 句") + " ›";
 case 20: return "‹ " + langSettingLabel() + " ›";
-case 21: return nasHost;
-case 22: return nasPath;
+case 21: return nasHost.isEmpty() ? "（未填）" : nasHost;
+case 22: return nasPath.isEmpty() ? "（未填）" : nasPath;
 case 23: return nasUser.isEmpty() ? "（未填）" : nasUser;
 case 24: return nasPass.isEmpty() ? "（未填）" : "••••••••";
-case 25: return "OK 扫描";
+case 25: return "OK 开始";
 case 28: {
 int total = cache.generationOkTotal();
-return total == 0 ? "暂无记录 ›" : "共 " + total + " 次 ›";
+return total == 0 ? "暂无记录 ›" : "一共生成 " + total + " 句 ›";
 }
 default: return "";
 }
@@ -2435,11 +2500,11 @@ default: return "";
 String langSettingLabel() {
 if (inReader && art != null) {
 String ov = prefs.getString(art.id + ":lang_override", "");
-if (!ov.isEmpty()) return OllamaClient.langName(ov) + "（本书）";
-if (!"auto".equals(langMode)) return OllamaClient.langName(langMode) + "（全局）";
-return "自动·" + OllamaClient.langName(effectiveLang());
+if (!ov.isEmpty()) return OllamaClient.langName(ov) + " · 只这本书";
+if (!"auto".equals(langMode)) return OllamaClient.langName(langMode) + " · 所有书";
+return "自动（识别为" + OllamaClient.langName(effectiveLang()) + "）";
 }
-return "auto".equals(langMode) ? "自动识别" : OllamaClient.langName(langMode);
+return "auto".equals(langMode) ? "自动识别" : OllamaClient.langName(langMode) + " · 所有书";
 }
 
 // Signatures of each settings category, taken when settings open, so
@@ -2469,6 +2534,7 @@ return nasHost + "|" + nasPath + "|" + nasUser + "|" + nasPass.hashCode();
 void openSettings() {
 settingsOpen = true;
 settingsInPool = false;
+settingsInPoolDetail = false;
 settingsInStats = false;
 settingsSubPage = 0;
 settingsFocus = ROW_POOL_ENTRY;
@@ -2483,6 +2549,7 @@ renderSettings();
 void closeSettings(boolean save) {
 settingsOpen = false;
 settingsInPool = false;
+settingsInPoolDetail = false;
 settingsInStats = false;
 settingsSubPage = 0;
 poolOrderCache = null;
@@ -2492,41 +2559,32 @@ Config.save(prefs);
 saveNasPrefs();
 boolean poolChanged = !poolSignature().equals(settingsSnapPool);
 boolean readingChanged = !readingSignature().equals(settingsSnapReading);
-boolean nasChanged = !nasSignature().equals(settingsSnapNas);
-java.util.List<String> parts = new ArrayList<>();
-if (poolChanged) {
-java.util.List<Config.Provider> pool = Config.pool(prefs);
-if (pool.isEmpty()) {
-parts.add("AI 设置已保存，但模型池里没有可用模型（检查勾选和 Key）");
-} else {
-StringBuilder names = new StringBuilder();
-for (Config.Provider provider : pool) {
-if (names.length() > 0) names.append("、");
-names.append(provider.shortName());
+// Changes apply immediately, so closing stays silent; only warn when
+// the pool was left with nothing usable.
+if (poolChanged && Config.pool(prefs).isEmpty()) {
+toast("没有可用的 AI 模型，去设置里勾选并填 Key");
 }
-parts.add("AI 模型池已保存：" + names);
-}
-}
-if (readingChanged) parts.add("阅读设置已保存");
-if (nasChanged) parts.add("NAS 设置已保存");
-if (!parts.isEmpty()) toast(String.join(" · ", parts));
 if (inReader && (poolChanged || readingChanged)) scheduleExplain();
 }
 }
 
 void renderSettings() {
 if (settingsTitle != null) {
-settingsTitle.setText(settingsInStats ? "生成统计"
-: settingsInPool ? "AI 模型池"
+settingsTitle.setText(settingsInStats ? "生成记录"
+: settingsInPoolDetail ? Config.displayName(Config.providerName)
+: settingsInPool ? "AI 模型"
 : settingsSubPage == 1 ? "阅读设置"
-: settingsSubPage == 2 ? "NAS 书库（WebDAV）" : "设置");
+: settingsSubPage == 2 ? "NAS 书库" : "设置");
 }
 if (settingsHint != null) {
 settingsHint.setText(settingsInStats
-? "↑↓ 查看 OK 刷新 返回 回到模型池。只统计 v0.12.9 之后的新生成，旧缓存没有来源记录。"
+? "↑↓ 查看 · OK 刷新 · 返回上一级"
+: settingsInPoolDetail ? "←→ 调整 · OK 编辑 · 返回上一级"
 : settingsInPool
-? "上面勾选启用；点哪家下面就编辑哪家，Key 和优先级都在下面调。Key 只存在电视本地。"
-: "↑↓ 选择 ←→ 切换选项 OK 进入/编辑 返回 关闭，改动即时生效。");
+? "OK 打开一家改设置，←→ 勾选/取消。勾选的模型一起生成：正在看的句子优先，后面的提前准备。Key 只存在这台电视上。"
+: settingsSubPage == 1 ? "←→ 调整，改完直接生效 · 返回上一级"
+: settingsSubPage == 2 ? "OK 编辑 · 返回上一级"
+: "↑↓ 选择 · OK 进入 · 返回关闭");
 }
 if (settingsInStats) { renderStatsPage(); return; }
 settingsRows.removeAllViews();
@@ -2535,11 +2593,9 @@ int focusChildIdx = 0;
 boolean firstGroup = true;
 for (int i : rows) {
 String group = null;
-if (settingsInPool && i == rows[0]) group = "勾选启用，谁有空谁上（已连通的排前面）";
-else if (settingsInPool && i == ROW_EDIT_ENTRY) group = "条目配置";
-else if (settingsInPool && i == 28) group = "数据";
+if (settingsInPool && !settingsInPoolDetail && i == rows[0]) group = "勾选要用的模型";
 if (group != null) {
-TextView groupView = tv(group, 16, ACCENT);
+TextView groupView = tv(group, 17, ACCENT);
 groupView.setTypeface(Typeface.DEFAULT_BOLD);
 groupView.setPadding(dp(4), firstGroup ? dp(2) : dp(18), 0, dp(10));
 settingsRows.addView(groupView);
@@ -2567,6 +2623,17 @@ LinearLayout.LayoutParams vlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGrou
 vlp.leftMargin = dp(20);
 row.addView(value, vlp);
 settingsRows.addView(row);
+if (i == ROW_EDIT_TEST && !testRunning
+&& testStateKey.equals(testEditKey()) && !testStateText.isEmpty()) {
+TextView result = tv(testStateText, 16, TEXT);
+result.setPadding(dp(20), dp(12), dp(20), dp(12));
+result.setBackground(bg(PANEL2, dp(12), 0));
+LinearLayout.LayoutParams resLp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+resLp.bottomMargin = dp(8);
+result.setLayoutParams(resLp);
+settingsRows.addView(result);
+}
 }
 scrollSettingsToChild(focusChildIdx);
 }
@@ -2606,14 +2673,14 @@ totalFail += st.failCount;
 weightedDur += st.avgDurMs * st.okCount;
 }
 StringBuilder summary = new StringBuilder();
-summary.append("共成功 ").append(totalOk).append(" 次");
+summary.append("一共生成 ").append(totalOk).append(" 句");
 if (totalFail > 0) summary.append(" · 失败 ").append(totalFail).append(" 次");
 if (totalOk > 0) {
 summary.append(" · 平均 ")
-.append(String.format(Locale.US, "%.1fs", weightedDur / 1000f / totalOk));
+.append(String.format(Locale.US, "%.1f 秒", weightedDur / 1000f / totalOk));
 }
 if (inReader && art != null) {
-summary.append(" · 本书 ").append(cache.generationOkForArt(art.id)).append(" 次");
+summary.append(" · 这本书 ").append(cache.generationOkForArt(art.id)).append(" 句");
 }
 TextView head = tv(summary.toString(), 16, ACCENT);
 head.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2647,7 +2714,7 @@ card.setLayoutParams(clp);
 LinearLayout top = new LinearLayout(this);
 top.setOrientation(LinearLayout.HORIZONTAL);
 top.setGravity(Gravity.CENTER_VERTICAL);
-String providerShort = st.provider.replace("（免费）", "").replace(" (Mac)", "");
+String providerShort = Config.displayName(st.provider);
 String name = providerShort.isEmpty() ? st.model
 : st.model.isEmpty() ? providerShort : providerShort + " · " + st.model;
 TextView nameView = tv(name, 18, i == settingsFocus ? TEXT : MUTED);
@@ -2677,12 +2744,12 @@ int rate = attempts > 0 ? Math.round(st.okCount * 100f / attempts) : 100;
 String chars = st.totalChars >= 10000
 ? String.format(Locale.US, "%.1f万字", st.totalChars / 10000f)
 : st.totalChars + "字";
-String detail = "平均 " + String.format(Locale.US, "%.1fs", st.avgDurMs / 1000f)
+String detail = "平均 " + String.format(Locale.US, "%.1f 秒", st.avgDurMs / 1000f)
 + " · 成功率 " + rate + "%"
 + (st.failCount > 0 ? "（失败 " + st.failCount + "）" : "")
 + " · 共生成 " + chars
 + (st.lastTs > 0 ? " · 最近 " + fmt.format(new java.util.Date(st.lastTs)) : "");
-TextView detailView = tv(detail, 14, DIM);
+TextView detailView = tv(detail, 15, MUTED);
 detailView.setPadding(0, dp(8), 0, 0);
 card.addView(detailView);
 settingsRows.addView(card);
@@ -2704,25 +2771,25 @@ return Config.providerName + "|" + Config.type + "|" + Config.baseUrl
  *  are snapshotted so moving focus mid-test cannot test the wrong
  *  provider, and it runs on its own thread, not the shared io queue. */
 void startTestConnection() {
-if (testRunning) { toast("正在测试，等结果出来再测"); return; }
+if (testRunning) { toast("还在测试，等结果出来"); return; }
 testStateKey = testEditKey();
 if (Config.baseUrl.trim().isEmpty()) {
-testStateText = "✗ 先填 Base URL 再测试";
+testStateText = "✗ 先填 Base URL";
 renderSettings();
 return;
 }
-final String providerName = Config.providerName, baseUrl = Config.baseUrl.trim();
+final String providerName = Config.displayName(Config.providerName), baseUrl = Config.baseUrl.trim();
 final String model = Config.model, apiKey = Config.apiKey;
 final boolean ollama = Config.isOllama();
 testRunning = true;
 testStateText = "测试中…";
 renderSettings();
-toast("正在测试连接：" + providerName + "…", 25000);
+toast("正在测试 " + providerName + "…", 25000);
 final long t0 = System.currentTimeMillis();
 new Thread(() -> {
 String result = OllamaClient.testConnection(baseUrl, apiKey, ollama, providerName, model);
 long secs10 = (System.currentTimeMillis() - t0 + 50) / 100;
-String full = result + " · " + (secs10 / 10) + "." + (secs10 % 10) + "s";
+String full = result + " · 用时 " + (secs10 / 10) + "." + (secs10 % 10) + " 秒";
 ui.post(() -> {
 testRunning = false;
 testStateText = full;
@@ -2751,7 +2818,13 @@ input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
 }
 input.setSelection(input.getText().length());
-new android.app.AlertDialog.Builder(this)
+input.setHint(row == ROW_EDIT_URL ? "https://api.example.com/v1"
+: row == ROW_EDIT_MODEL ? "填服务商给的模型名"
+: row == ROW_EDIT_KEY ? "粘贴 API Key"
+: row == 21 ? "192.168.6.3:5005"
+: row == 22 ? "/books"
+: row == 23 ? "NAS 用户名" : "NAS 密码");
+new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
 .setTitle(settingLabel(row))
 .setView(input)
 .setPositiveButton("确定", (d, w) -> {
@@ -2813,24 +2886,9 @@ if (d > 0) enterSubPage(1);
 } else if (settingsFocus == ROW_NAS_ENTRY) {
 if (d > 0) enterSubPage(2);
 } else if (settingsFocus >= 0 && settingsFocus < Config.PRESETS.length) {
-boolean on = !Config.isEnabled(settingsFocus, prefs);
-if (!Config.setEnabled(settingsFocus, on, prefs)) {
-toast("模型池至少保留一个");
-} else {
-Config.save(prefs);
-Config.applyPreset(settingsFocus, prefs);
-Config.save(prefs);
-if (inReader) {
-refreshAiWindow(false);
-}
-}
-renderSettings();
-} else if (settingsFocus == ROW_EDIT_ENTRY) {
-Config.save(prefs);
-int idx = (Config.presetIndex() + d + Config.PRESETS.length) % Config.PRESETS.length;
-Config.applyPreset(idx, prefs);
-Config.save(prefs);
-renderSettings();
+togglePresetEnabled(settingsFocus);
+} else if (settingsFocus == ROW_EDIT_ENABLED) {
+togglePresetEnabled(Config.presetIndex());
 } else if (settingsFocus == ROW_EDIT_TYPE) {
 Config.type = Config.isOllama() ? Config.TYPE_OPENAI : Config.TYPE_OLLAMA;
 Config.save(prefs);
@@ -2942,8 +3000,11 @@ enterPoolSettings();
 enterSubPage(1);
 } else if (settingsFocus == ROW_NAS_ENTRY) {
 enterSubPage(2);
-} else if ((settingsFocus >= 0 && settingsFocus < Config.PRESETS.length)
-|| settingsFocus == ROW_EDIT_ENTRY || settingsFocus == ROW_EDIT_TYPE
+} else if (settingsFocus >= 0 && settingsFocus < Config.PRESETS.length) {
+openPoolDetail(settingsFocus);
+} else if (settingsFocus == ROW_EDIT_ENABLED) {
+togglePresetEnabled(Config.presetIndex());
+} else if (settingsFocus == ROW_EDIT_TYPE
 || settingsFocus == ROW_EDIT_PRIORITY
 || (settingsFocus >= 13 && settingsFocus <= 20) || settingsFocus == 27) {
 handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT, 0);
@@ -2960,6 +3021,7 @@ return true;
 case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
 if (settingsInStats) exitStatsSettings();
+else if (settingsInPoolDetail) exitPoolDetail();
 else if (settingsInPool) exitPoolSettings();
 else if (settingsSubPage != 0) exitSubPage();
 else closeSettings(true);
@@ -3173,6 +3235,10 @@ case KeyEvent.KEYCODE_BACK:
 case KeyEvent.KEYCODE_ESCAPE:
 if (aiFullscreen) { toggleAiFullscreen(); return true; }
 if (readerFullscreen) { toggleReaderFullscreen(); return true; }
+// Back unwinds one layer at a time: AI-pane focus returns to the
+// reading pane (same as ←) instead of leaving the book; only Back
+// from the reading pane exits to the shelf.
+if (focusRight) { focusRight = false; renderFocus(); return true; }
 generation++; cancelAllAi(); renderShelf(); return true;
 case KeyEvent.KEYCODE_M:
 toggleMark(); return true;
@@ -3191,7 +3257,13 @@ int nt = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
 if (tab != nt) { setAiTab(nt); }
 } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
 if (readerFullscreen) { /* stay in reading fullscreen */ }
-else if (!focusRight && aiPanelOn) { focusRight = true; renderFocus(); }
+else if (!focusRight && aiPanelOn) {
+focusRight = true; renderFocus();
+if (!shownAiHint) {
+shownAiHint = true;
+toast("↑↓ 滚动 · → 换页签 · OK 全屏 · 返回回正文", 4500);
+}
+}
 else if (focusRight) { setAiTab(1 - tab); }
 } else {
 if (focusRight) { focusRight = false; renderFocus(); }
@@ -3234,23 +3306,21 @@ if (leftPane == null || rightPane == null || footerHints == null) return;
 if (aiClock != null) aiClock.setVisibility(aiFullscreen ? View.VISIBLE : View.GONE);
 leftPane.setBackground(null);
 rightPane.setBackground(null);
-float leftAlpha = focusRight && !aiFullscreen ? 0.82f : 1f;
-float rightAlpha = !focusRight && aiPanelOn && !aiFullscreen ? 0.88f : 1f;
+float leftAlpha = focusRight && !aiFullscreen ? 0.85f : 1f;
+float rightAlpha = !focusRight && aiPanelOn && !aiFullscreen ? 0.90f : 1f;
 if (Math.abs(leftPane.getAlpha() - leftAlpha) > 0.01f) leftPane.animate().alpha(leftAlpha).setDuration(150).start();
 if (Math.abs(rightPane.getAlpha() - rightAlpha) > 0.01f) rightPane.animate().alpha(rightAlpha).setDuration(150).start();
-if (sectionTitle != null) {
-int flags = sectionTitle.getPaintFlags();
-sectionTitle.setPaintFlags(focusRight || aiFullscreen
-? flags & ~android.graphics.Paint.UNDERLINE_TEXT_FLAG
-: flags | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
-}
+boolean leftFocused = !focusRight && !aiFullscreen;
+boolean rightFocused = (focusRight || aiFullscreen) && aiPanelOn && !readerFullscreen;
+if (leftFocusBar != null) leftFocusBar.setBackgroundColor(leftFocused ? ACCENT : LINE);
+if (rightFocusBar != null) rightFocusBar.setBackgroundColor(rightFocused ? ACCENT : LINE);
 renderTabs();
 updateClock();
 pokeFooter();
 }
 
 void toggleAiFullscreen() {
-if (!aiPanelOn) { toast("AI 面板已关闭，菜单键设置里打开"); return; }
+if (!aiPanelOn) { toast("AI 拆解已隐藏，在设置里打开"); return; }
 aiFullscreen = !aiFullscreen;
 leftPane.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
 dividerView.setVisibility(aiFullscreen ? View.GONE : View.VISIBLE);
@@ -3298,6 +3368,7 @@ static class LoadingView extends View {
 private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 private long startedAt = 0;
 private boolean running = false;
+String label = "正在拆解…";
 LoadingView(android.content.Context ctx) { super(ctx); }
 void start() { startedAt = System.currentTimeMillis(); running = true; invalidate(); }
 void stop() { running = false; }
@@ -3309,7 +3380,8 @@ float density = getResources().getDisplayMetrics().density;
 paint.setColor(ACCENT);
 paint.setTextSize(15 * density);
 paint.setFakeBoldText(true);
-canvas.drawText("正在拆解…", 0, 18 * density, paint);
+int secs = (int) t;
+canvas.drawText(secs >= 2 ? label + " " + secs + " 秒" : label, 0, 18 * density, paint);
 float[] widths = {0.92f, 0.78f, 0.86f, 0.55f};
 float y = 34 * density;
 for (int i = 0; i < widths.length; i++) {

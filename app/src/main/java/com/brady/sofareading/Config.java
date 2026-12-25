@@ -28,10 +28,27 @@ public final class Config {
 
     public static String priorityLabel(int priority) {
         switch (priority) {
-            case PRIORITY_HIGH: return "高优先";
-            case PRIORITY_LOW: return "低优先";
-            case PRIORITY_ONLY_PREFETCH: return "仅预取";
-            default: return "普通";
+            case PRIORITY_HIGH: return "优先用";
+            case PRIORITY_LOW: return "尽量少用";
+            case PRIORITY_ONLY_PREFETCH: return "只提前生成";
+            default: return "正常";
+        }
+    }
+
+    /** Human display name for a preset. The preset name itself is a
+     *  storage key (prefs ai_*_<name>), so it must never be renamed;
+     *  only what the user sees goes through here. Drops the repeated
+     *  （免费）tag (shown once as 免费额度 in the row value instead)
+     *  and shortens vendor+product doubles. */
+    public static String displayName(String name) {
+        if (name == null) return "";
+        switch (name) {
+            case "本地 Ollama (Mac)": return "本地 Ollama";
+            case "魔搭 ModelScope（免费）": return "魔搭";
+            case "英伟达 NIM（免费）": return "英伟达";
+            case "智谱 GLM（免费）": return "智谱";
+            case "自定义 OpenAI 兼容": return "自定义接口";
+            default: return name.replace("（免费）", "");
         }
     }
 
@@ -164,10 +181,7 @@ public final class Config {
         }
         /** Short display name for the pool status line. */
         public String shortName() {
-            return name.replace("（免费）", "").replace(" (Mac)", "")
-                    .replace("智谱 GLM", "智谱").replace("魔搭 ModelScope", "魔搭")
-                    .replace("英伟达 NIM", "英伟达")
-                    .replace("自定义 OpenAI 兼容", "自定义");
+            return displayName(name);
         }
     }
 

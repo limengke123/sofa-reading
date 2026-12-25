@@ -138,18 +138,18 @@ return "文章：" + articleTitle + (section == null || section.isEmpty()? "": "
 public void explain(String paragraph, String sentence, String title, String section, String lang, Listener listener) {
 if (cancelled) return;
 if (provider.baseUrl.isEmpty()) {
-listener.onError("还没配置 AI 地址，按菜单键打开设置");
+listener.onError("还没填接口地址，去设置里补上");
 return;
 }
 if (provider.model.isEmpty()) {
-listener.onError("还没配置模型名，按菜单键打开设置");
+listener.onError("还没填模型名，去设置里补上");
 return;
 }
 try {
 if (provider.isOllama()) explainOllama(paragraph, sentence, title, section, lang, listener);
 else explainOpenAi(paragraph, sentence, title, section, lang, listener);
 } catch (Exception e) {
-if (!cancelled) listener.onError("连不上 AI（" + provider.name + "）：" + e.getMessage());
+if (!cancelled) listener.onError(connError(Config.displayName(provider.name), e));
 } finally {
 active = null;
 }
@@ -207,7 +207,7 @@ body.put("options", options);
 HttpURLConnection conn = post("/api/chat", body, false);
 int code = conn.getResponseCode();
 if (code != 200) {
-if (!cancelled) listener.onError("Ollama 返回 HTTP " + code + "（模型 " + provider.model + " 是否已下载？）");
+if (!cancelled) listener.onError("本地 Ollama 出错（HTTP " + code + "），模型 " + provider.model + " 下载了吗？");
 return;
 }
 StringBuilder full = new StringBuilder();
@@ -274,7 +274,7 @@ body.put("messages", messages(paragraph, sentence, title, section, lang));
 HttpURLConnection conn = post("/chat/completions", body, true);
 int code = conn.getResponseCode();
 if (code != 200) {
-if (!cancelled) listener.onError(provider.name + " 返回 HTTP " + code + "：" + errorBody(conn));
+if (!cancelled) { String eb = errorBody(conn); listener.onError(Config.displayName(provider.name) + " 出错（HTTP " + code + "）" + (eb.isEmpty() ? "" : "：" + eb)); }
 return;
 }
 StringBuilder full = new StringBuilder();
@@ -337,30 +337,29 @@ if (model != null && !model.isEmpty()) {
 String body = readCapped(conn.getInputStream(), 512 * 1024);
 if (!body.isEmpty() && !body.contains(model)) {
 if (ollama) {
-return "⚠ " + who + " 连通了，但本地没装 " + model + "（先 ollama pull 这个模型）";
+return "⚠ " + who + " 能连上，但本地没装模型 " + model + "（先 ollama pull）";
 }
 return chatTest(baseUrl, apiKey, who, model);
 }
 }
-return "✓ 连接成功：" + who + (model == null || model.isEmpty() ? "" : " / " + model);
+return "✓ 能连上：" + who + (model == null || model.isEmpty() ? "" : " / " + model);
 }
 if (!ollama && (code == 404 || code == 405)) {
 return chatTest(baseUrl, apiKey, who, model);
 }
 if (code == 401) {
-return "✗ " + who + " 连接失败：API Key 无效（HTTP 401）" + readErrorSnippet(conn);
+return "✗ " + who + "：Key 不对（401）" + readErrorSnippet(conn);
 }
 if (code == 403) {
 // 403 is not a bad key (that is 401): Groq/Gemini-style providers
 // refuse the request itself, usually the exit IP/region (direct
 // mainland exit, or a datacenter-flagged proxy node).
-return "✗ " + who + " 请求被拒（HTTP 403，多半是电视的出口 IP/地区被拦，"
-+ "不是 Key 问题；检查电视代理是否在跑、换个节点）" + readErrorSnippet(conn);
+return "✗ " + who + "：被对方拒绝，多半是出口 IP 或地区问题，换个代理节点试试（403）" + readErrorSnippet(conn);
 }
-if (code == 404) return "✗ " + who + " 连接失败：接口不存在，Base URL 可能填错（HTTP 404）";
-if (code == 429) return "⚠ " + who + " 已连通但被限流（HTTP 429，额度或频率受限）";
-if (code >= 500) return "✗ " + who + " 连接失败：服务器错误（HTTP " + code + "），稍后再试";
-return "✗ " + who + " 连接失败：HTTP " + code;
+if (code == 404) return "✗ " + who + "：地址不对，检查 Base URL（404）";
+if (code == 429) return "⚠ " + who + "：额度或频率到上限了，稍后再试或换一家（429）";
+if (code >= 500) return "✗ " + who + "：对方服务器出错，稍后再试（HTTP " + code + "）";
+return "✗ " + who + "：连接失败（HTTP " + code + "）";
 } catch (Exception e) {
 return connError(who, e);
 } finally {
@@ -373,7 +372,7 @@ if (conn != null) conn.disconnect();
  *  request of quota, only on an explicit test tap. */
 private static String chatTest(String baseUrl, String apiKey, String who, String model) {
 if (model == null || model.isEmpty()) {
-return "⚠ " + who + " 连通了，但还没填模型名";
+return "⚠ " + who + " 能连上，但还没填模型名";
 }
 HttpURLConnection conn = null;
 try {
@@ -404,22 +403,20 @@ int code = conn.getResponseCode();
 if (code == 200) {
 String resp = readCapped(conn.getInputStream(), 64 * 1024);
 if (resp.contains("\"choices\"")) {
-return "✓ 连接成功：" + who + " / " + model + "（实际调用验证）";
+return "✓ 能用：" + who + " / " + model;
 }
-return "⚠ " + who + " 返回了 200 但没有生成内容：" + errorSnippet(resp);
+return "⚠ " + who + " 有响应，但没生成内容：" + errorSnippet(resp);
 }
 String err = readErrorSnippet(conn);
 if (code == 401) {
-return "✗ " + who + " 连接失败：API Key 无效（HTTP 401）" + err;
+return "✗ " + who + "：Key 不对（401）" + err;
 }
 if (code == 403) {
-return "✗ " + who + " 请求被拒（HTTP 403，多半是电视的出口 IP/地区被拦，"
-+ "不是 Key 问题；检查电视代理是否在跑、换个节点）" + err;
+return "✗ " + who + "：被对方拒绝，多半是出口 IP 或地区问题，换个代理节点试试（403）" + err;
 }
-if (code == 429) return "⚠ " + who + " 模型可用但被限流（HTTP 429，额度或频率受限）" + err;
-if (code >= 500) return "✗ " + who + " 服务器错误（HTTP " + code + "），稍后再试" + err;
-return "✗ " + who + " 连通了，但模型 " + model + " 调用失败（HTTP " + code
-+ "，模型名可能填错或账号无此模型权限）" + err;
+if (code == 429) return "⚠ " + who + "：额度或频率到上限了，稍后再试或换一家（429）" + err;
+if (code >= 500) return "✗ " + who + "：对方服务器出错，稍后再试（HTTP " + code + "）" + err;
+return "✗ " + who + "：调用失败，模型名可能填错，或这个 Key 没权限用它（HTTP " + code + "）" + err;
 } catch (Exception e) {
 return connError(who, e);
 } finally {
@@ -452,22 +449,22 @@ return "：" + (flat.length() > 120 ? flat.substring(0, 120) + "…" : flat);
 
 private static String connError(String who, Exception e) {
 if (e instanceof SocketTimeoutException) {
-return "✗ " + who + " 连接失败：超时无响应（检查网络/代理，或 Base URL 是否可达）";
+return "✗ " + who + " 连不上：等太久没响应，检查网络或代理";
 }
 if (e instanceof UnknownHostException) {
-return "✗ " + who + " 连接失败：域名解析不了（检查网络/代理和 Base URL）";
+return "✗ " + who + " 连不上：域名解析不了，检查网络、代理和 Base URL";
 }
 if (e instanceof ConnectException) {
-return "✗ " + who + " 连接失败：连不上这个地址（检查 Base URL 和端口，本地服务是否在跑）";
+return "✗ " + who + " 连不上：这个地址没人应答，检查 Base URL、端口，本地服务开着没";
 }
 if (e instanceof SSLException) {
-return "✗ " + who + " 连接失败：TLS/证书错误（代理或 Base URL 的 https 可能有问题）";
+return "✗ " + who + " 连不上：证书有问题，检查代理，或把 Base URL 改成 https";
 }
 if (e instanceof MalformedURLException) {
-return "✗ " + who + " 连接失败：Base URL 格式不对（要带 https:// 或 http://）";
+return "✗ " + who + " 地址格式不对：Base URL 要带 https:// 或 http://";
 }
 String msg = e.getMessage();
-return "✗ " + who + " 连接失败：" + (msg == null || msg.isEmpty()
+return "✗ " + who + " 连不上：" + (msg == null || msg.isEmpty()
 ? e.getClass().getSimpleName() : msg);
 }
 

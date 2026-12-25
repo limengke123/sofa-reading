@@ -340,14 +340,95 @@ public class Epub {
 
     static void fillSentences(ParaData pd, String text) {
         List<String> base = splitSentencesBase(text);
-        pd.sentences = splitDashChunks(base);
+        pd.sentences = mergeShortSentences(splitDashChunks(base));
         pd.splitStable = base.size() == pd.sentences.size();
     }
 
     /** Sentence split for Latin/CJK scripts, protecting abbreviations/decimals,
-     *  then dash-aware chunking of over-long sentences (see splitDashChunk). */
+     *  then dash-aware chunking of over-long sentences (see splitDashChunk),
+     *  then merging of too-short units into the next one. */
     public static List<String> splitSentences(String text) {
-        return splitDashChunks(splitSentencesBase(text));
+        return mergeShortSentences(splitDashChunks(splitSentencesBase(text)));
+    }
+
+    /**
+     * A unit of three words or fewer ("No.", "Not really.", "I don't
+     * know.") is not worth an AI stop of its own, so it merges forward
+     * into the next unit of the same paragraph. Consecutive short units
+     * accumulate first ("No. Never." still merges onward; a cluster that
+     * grows past three words stands as its own unit). Only units ending
+     * in terminal punctuation qualify, so dash-split bullet/clause
+     * chunks ("Sleep well", "Reject this -") keep their own stops. A
+     * short final unit stays put: merging across paragraphs would break
+     * the paragraph highlight/progress structure, a paragraph-final
+     * fragment is usually a deliberate punchline, and headings (their
+     * own paragraph) must never be merged away.
+     */
+    static List<String> mergeShortSentences(List<String> units) {
+        if (units.size() < 2) return units;
+        List<String> out = new ArrayList<>();
+        String pending = null;
+        for (int i = 0; i < units.size(); i++) {
+            String cur = pending == null ? units.get(i) : joinUnits(pending, units.get(i));
+            pending = null;
+            if (i < units.size() - 1 && wordUnits(cur) <= 3 && endsWithTerminal(cur)) {
+                pending = cur;
+            } else {
+                out.add(cur);
+            }
+        }
+        if (pending != null) out.add(pending);
+        return out;
+    }
+
+    /** Word count for the short-unit test: letter/digit sequences count
+     *  once (apostrophes don't split "don't" / "l'homme"), while scripts
+     *  written without spaces (CJK, Thai, Khmer, Myanmar) count per
+     *  character, so "好。" is 1 and "我不知道。" is 4. */
+    static int wordUnits(String s) {
+        int count = 0;
+        boolean inWord = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            int type = Character.getType(c);
+            if (type == Character.NON_SPACING_MARK
+                    || type == Character.COMBINING_SPACING_MARK) continue;
+            if (isCjk(c) || (c >= 0x0E00 && c <= 0x0E7F)
+                    || (c >= 0x1780 && c <= 0x17FF)
+                    || (c >= 0x1000 && c <= 0x109F)) {
+                count++;
+                inWord = false;
+            } else if (Character.isLetterOrDigit(c)) {
+                if (!inWord) { count++; inWord = true; }
+            } else if ((c == '\'' || c == '’') && inWord
+                    && i + 1 < s.length() && Character.isLetter(s.charAt(i + 1))) {
+                // intra-word apostrophe: keep counting the same word
+            } else {
+                inWord = false;
+            }
+        }
+        return count;
+    }
+
+    /** Join a merged short unit to the next one: a space for spaced
+     *  scripts, none after CJK terminal punctuation ("好。我们…" not
+     *  "好。 我们…"). */
+    private static String joinUnits(String a, String b) {
+        String t = a.trim();
+        char last = t.isEmpty() ? 0 : t.charAt(t.length() - 1);
+        boolean noSpace = last == '。' || last == '！' || last == '？'
+                || (!b.isEmpty() && isCjk(b.charAt(0)));
+        return noSpace ? a + b : a + " " + b;
+    }
+
+    private static boolean endsWithTerminal(String s) {
+        String t = s.trim();
+        while (!t.isEmpty()
+                && "\"'”’»›）)】」』]}".indexOf(t.charAt(t.length() - 1)) >= 0) {
+            t = t.substring(0, t.length() - 1).trim();
+        }
+        if (t.isEmpty()) return false;
+        return ".!?。！？…".indexOf(t.charAt(t.length() - 1)) >= 0;
     }
 
     static List<String> splitSentencesBase(String text) {
