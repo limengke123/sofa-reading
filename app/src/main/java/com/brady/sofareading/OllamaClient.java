@@ -4,10 +4,16 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
+import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -297,24 +303,74 @@ if (!finish.isEmpty() && !"null".equals(finish)) break;
 if (!cancelled) listener.onDone(full.toString());
 }
 
-/** Blocking connection test; returns a human-readable result. */
-public static String testConnection() {
+/** Blocking connection test against a snapshotted edit target (the user
+ *  may move focus while it runs). Returns a human-readable result that
+ *  names the provider, so a late result is never ambiguous. On HTTP 200
+ *  it also checks the model list actually contains the configured model:
+ *  a reachable endpoint with a mistyped model name otherwise only fails
+ *  later, mid-reading. */
+public static String testConnection(String baseUrl, String apiKey, boolean ollama,
+String providerName, String model) {
+String who = providerName == null || providerName.isEmpty() ? "这家" : providerName;
+HttpURLConnection conn = null;
 try {
-String path = Config.isOllama() ? "/api/tags" : "/models";
-URL url = new URL(Config.baseUrl.replaceAll("/+$", "") + path);
-HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-conn.setConnectTimeout(8000);
-conn.setReadTimeout(15000);
-conn.setRequestProperty("User-Agent", "SofaReading/0.12.0 (Android TV)");
-if (!Config.isOllama() && Config.apiKey != null && !Config.apiKey.isEmpty()) {
-conn.setRequestProperty("Authorization", "Bearer " + Config.apiKey);
+String path = ollama ? "/api/tags" : "/models";
+URL url = new URL(baseUrl.replaceAll("/+$", "") + path);
+conn = (HttpURLConnection) url.openConnection();
+conn.setConnectTimeout(7000);
+conn.setReadTimeout(10000);
+conn.setRequestProperty("User-Agent", "SofaReading (Android TV)");
+if (!ollama && apiKey != null && !apiKey.isEmpty()) {
+conn.setRequestProperty("Authorization", "Bearer " + apiKey);
 }
 int code = conn.getResponseCode();
-if (code == 200) return "连接成功：" + Config.providerName + " / " + Config.model;
-if (code == 401 || code == 403) return "连接失败：API Key 无效或无权限（HTTP " + code + "）";
-return "连接失败：HTTP " + code;
+if (code == 200) {
+if (model != null && !model.isEmpty()) {
+String body = readCapped(conn.getInputStream(), 512 * 1024);
+if (!body.isEmpty() && !body.contains(model)) {
+return "⚠ " + who + " 连通了，但模型列表里没找到 " + model + "（模型名可能填错）";
+}
+}
+return "✓ 连接成功：" + who + (model == null || model.isEmpty() ? "" : " / " + model);
+}
+if (code == 401 || code == 403) {
+return "✗ " + who + " 连接失败：API Key 无效或无权限（HTTP " + code + "）";
+}
+if (code == 404) return "✗ " + who + " 连接失败：接口不存在，Base URL 可能填错（HTTP 404）";
+if (code == 429) return "⚠ " + who + " 已连通但被限流（HTTP 429，额度或频率受限）";
+if (code >= 500) return "✗ " + who + " 连接失败：服务器错误（HTTP " + code + "），稍后再试";
+return "✗ " + who + " 连接失败：HTTP " + code;
+} catch (SocketTimeoutException e) {
+return "✗ " + who + " 连接失败：超时无响应（检查网络/代理，或 Base URL 是否可达）";
+} catch (UnknownHostException e) {
+return "✗ " + who + " 连接失败：域名解析不了（检查网络/代理和 Base URL）";
+} catch (ConnectException e) {
+return "✗ " + who + " 连接失败：连不上这个地址（检查 Base URL 和端口，本地服务是否在跑）";
+} catch (SSLException e) {
+return "✗ " + who + " 连接失败：TLS/证书错误（代理或 Base URL 的 https 可能有问题）";
+} catch (MalformedURLException e) {
+return "✗ " + who + " 连接失败：Base URL 格式不对（要带 https:// 或 http://）";
 } catch (Exception e) {
-return "连接失败：" + e.getMessage();
+String msg = e.getMessage();
+return "✗ " + who + " 连接失败：" + (msg == null || msg.isEmpty()
+? e.getClass().getSimpleName() : msg);
+} finally {
+if (conn != null) conn.disconnect();
+}
+}
+
+private static String readCapped(InputStream in, int cap) {
+try {
+StringBuilder sb = new StringBuilder();
+byte[] buf = new byte[8192];
+int total = 0, n;
+while ((n = in.read(buf)) > 0 && total < cap) {
+total += n;
+sb.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+}
+return sb.toString();
+} catch (Exception e) {
+return "";
 }
 }
 }

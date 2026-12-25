@@ -259,6 +259,12 @@ String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass =
 String nasStatus = "";
 boolean rightManuallyScrolled = false;
 int settingsFocus = 0;
+int[] poolOrderCache = null; // pool list order, frozen while the pool page is open
+long lastSettingsRepeatAt = 0; // throttle for held-key repeats in settings
+int settingsRenderGen = 0; // drops stale scroll callbacks from older renders
+boolean testRunning = false;
+String testStateText = "", testStateKey = ""; // last connection-test state, shown on its row
+String settingsSnapPool = "", settingsSnapReading = "", settingsSnapNas = "";
 TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta, readerPos;
 TextView settingsTitle, settingsHint;
 View progressTrack, progressFill;
@@ -1219,13 +1225,14 @@ loadingView.setVisibility(on ? View.VISIBLE : View.GONE);
 if (on) loadingView.start(); else loadingView.stop();
 }
 
-void toast(String msg) {
+void toast(String msg) { toast(msg, 3500); }
+void toast(String msg, long holdMs) {
 if (toastText == null) return;
 toastText.setText(msg);
 toastText.bringToFront();
 toastText.animate().cancel();
 toastText.setAlpha(1f);
-toastText.animate().alpha(0f).setStartDelay(3500).setDuration(400).start();
+toastText.animate().alpha(0f).setStartDelay(holdMs).setDuration(400).start();
 }
 
 
@@ -2207,6 +2214,11 @@ static final int ROW_EDIT_TEST = 105;
 static final int ROW_EDIT_PRIORITY = 106;
 int[] poolRows() {
 int n = Config.PRESETS.length;
+// Order is computed once when the pool page opens and frozen while it is
+// open: toggling a model or changing priority must not reshuffle the list
+// under the focus (the row would jump across the screen). Re-entering the
+// page re-sorts, connected models first.
+if (poolOrderCache == null || poolOrderCache.length != n) {
 Integer[] order = new Integer[n];
 for (int i = 0; i < n; i++) order[i] = i;
 java.util.Arrays.sort(order, (a, b) -> {
@@ -2216,8 +2228,11 @@ int pa = Config.presetProvider(a, prefs).priority;
 int pb = Config.presetProvider(b, prefs).priority;
 return pa != pb ? pb - pa : a - b;
 });
+poolOrderCache = new int[n];
+for (int i = 0; i < n; i++) poolOrderCache[i] = order[i];
+}
 int[] rows = new int[n + 8];
-for (int i = 0; i < n; i++) rows[i] = order[i];
+for (int i = 0; i < n; i++) rows[i] = poolOrderCache[i];
 rows[n] = ROW_EDIT_ENTRY;
 rows[n + 1] = ROW_EDIT_TYPE;
 rows[n + 2] = ROW_EDIT_URL;
@@ -2281,6 +2296,7 @@ renderSettings();
 void enterPoolSettings() {
 settingsInPool = true;
 settingsInStats = false;
+poolOrderCache = null; // fresh sort on entry, then frozen (see poolRows)
 settingsFocus = poolRows()[0];
 Config.save(prefs);
 Config.applyPreset(settingsFocus, prefs);
@@ -2290,6 +2306,7 @@ renderSettings();
 }
 void exitPoolSettings() {
 Config.save(prefs);
+poolOrderCache = null;
 settingsInPool = false;
 settingsInStats = false;
 settingsFocus = ROW_POOL_ENTRY;
@@ -2365,7 +2382,9 @@ case ROW_EDIT_MODEL: return Config.model.isEmpty() ? "（未填）" : Config.mod
 case ROW_EDIT_KEY: return Config.apiKey.isEmpty() ? "（未填，本地模型不用）"
 : "••••••••" + Config.apiKey.substring(Math.max(0, Config.apiKey.length() - 4));
 case ROW_EDIT_PRIORITY: return "‹ " + Config.priorityLabel(Config.priority) + " ›";
-case ROW_EDIT_TEST: return "OK 测试正在编辑的这家";
+case ROW_EDIT_TEST:
+return testStateKey.equals(testEditKey()) && !testStateText.isEmpty()
+? testStateText : "OK 测试正在编辑的这家";
 case 13: return "‹ " + (aiPanelOn ? "开" : "关（纯阅读）") + " ›";
 case 14: return "‹ " + fontSize + " ›";
 case 27: return "‹ " + aiFontSize + " ›";
@@ -2398,12 +2417,40 @@ return "自动·" + OllamaClient.langName(effectiveLang());
 return "auto".equals(langMode) ? "自动识别" : OllamaClient.langName(langMode);
 }
 
+// Signatures of each settings category, taken when settings open, so
+// closing can report only what actually changed (changing a font size
+// must not announce the AI pool, and changing nothing stays silent).
+String poolSignature() {
+StringBuilder sb = new StringBuilder();
+for (int i = 0; i < Config.PRESETS.length; i++) {
+Config.Provider p = Config.presetProvider(i, prefs);
+sb.append(Config.isEnabled(i, prefs) ? 1 : 0).append('|')
+.append(p.type).append('|').append(p.baseUrl).append('|')
+.append(p.model).append('|').append(p.apiKey.hashCode()).append('|')
+.append(p.priority).append(';');
+}
+return sb.toString();
+}
+String readingSignature() {
+String ov = inReader && art != null ? prefs.getString(art.id + ":lang_override", "") : "";
+return aiPanelOn + "|" + fontSize + "|" + aiFontSize + "|" + fontFamily + "|"
++ lightTheme + "|" + lineSpacing + "|" + splitLeft + "|" + prefetchDepth
++ "|" + langMode + "|" + ov;
+}
+String nasSignature() {
+return nasHost + "|" + nasPath + "|" + nasUser + "|" + nasPass.hashCode();
+}
+
 void openSettings() {
 settingsOpen = true;
 settingsInPool = false;
 settingsInStats = false;
 settingsSubPage = 0;
 settingsFocus = ROW_POOL_ENTRY;
+poolOrderCache = null;
+settingsSnapPool = poolSignature();
+settingsSnapReading = readingSignature();
+settingsSnapNas = nasSignature();
 settingsView.setVisibility(View.VISIBLE);
 renderSettings();
 }
@@ -2413,22 +2460,32 @@ settingsOpen = false;
 settingsInPool = false;
 settingsInStats = false;
 settingsSubPage = 0;
+poolOrderCache = null;
 settingsView.setVisibility(View.GONE);
 if (save) {
 Config.save(prefs);
 saveNasPrefs();
+boolean poolChanged = !poolSignature().equals(settingsSnapPool);
+boolean readingChanged = !readingSignature().equals(settingsSnapReading);
+boolean nasChanged = !nasSignature().equals(settingsSnapNas);
+java.util.List<String> parts = new ArrayList<>();
+if (poolChanged) {
 java.util.List<Config.Provider> pool = Config.pool(prefs);
 if (pool.isEmpty()) {
-toast("AI 设置已保存，但模型池里没有可用模型（检查勾选和 Key）");
+parts.add("AI 设置已保存，但模型池里没有可用模型（检查勾选和 Key）");
 } else {
 StringBuilder names = new StringBuilder();
 for (Config.Provider provider : pool) {
 if (names.length() > 0) names.append("、");
 names.append(provider.shortName());
 }
-toast("AI 设置已保存，模型池：" + names);
+parts.add("AI 模型池已保存：" + names);
 }
-if (inReader) scheduleExplain();
+}
+if (readingChanged) parts.add("阅读设置已保存");
+if (nasChanged) parts.add("NAS 设置已保存");
+if (!parts.isEmpty()) toast(String.join(" · ", parts));
+if (inReader && (poolChanged || readingChanged)) scheduleExplain();
 }
 }
 
@@ -2453,7 +2510,7 @@ int focusChildIdx = 0;
 boolean firstGroup = true;
 for (int i : rows) {
 String group = null;
-if (settingsInPool && i == poolRows()[0]) group = "勾选启用，谁有空谁上（已连通的排前面）";
+if (settingsInPool && i == rows[0]) group = "勾选启用，谁有空谁上（已连通的排前面）";
 else if (settingsInPool && i == ROW_EDIT_ENTRY) group = "条目配置";
 else if (settingsInPool && i == 28) group = "数据";
 if (group != null) {
@@ -2486,12 +2543,27 @@ vlp.leftMargin = dp(20);
 row.addView(value, vlp);
 settingsRows.addView(row);
 }
-final int childIdx = focusChildIdx;
+scrollSettingsToChild(focusChildIdx);
+}
+
+/** Scroll only when the focused row is (nearly) out of view, and only as
+ *  far as needed. Always re-centering made the list lurch on every key
+ *  press and every re-render, with smooth-scroll animations chasing
+ *  each other when keys repeated. */
+void scrollSettingsToChild(final int childIdx) {
+final int gen = ++settingsRenderGen;
 settingsScroll.post(() -> {
-if (childIdx < settingsRows.getChildCount()) {
+if (gen != settingsRenderGen) return;
+if (childIdx < 0 || childIdx >= settingsRows.getChildCount()) return;
+int viewH = settingsScroll.getHeight();
+if (viewH <= 0) return;
 View row = settingsRows.getChildAt(childIdx);
-int y = childIdx == 0 ? 0 : row.getTop() - dp(120);
-settingsScroll.smoothScrollTo(0, Math.max(0, y));
+int viewTop = settingsScroll.getScrollY();
+int margin = dp(16);
+if (row.getTop() < viewTop + margin) {
+settingsScroll.smoothScrollTo(0, Math.max(0, row.getTop() - dp(56)));
+} else if (row.getBottom() > viewTop + viewH - margin) {
+settingsScroll.smoothScrollTo(0, row.getBottom() - viewH + margin);
 }
 });
 }
@@ -2590,14 +2662,49 @@ detailView.setPadding(0, dp(8), 0, 0);
 card.addView(detailView);
 settingsRows.addView(card);
 }
-final int childIdx = focusChildIdx;
-settingsScroll.post(() -> {
-if (childIdx < settingsRows.getChildCount()) {
-View row = settingsRows.getChildAt(childIdx);
-int y = childIdx <= 1 ? 0 : row.getTop() - dp(120);
-settingsScroll.smoothScrollTo(0, Math.max(0, y));
+scrollSettingsToChild(focusChildIdx);
 }
+
+/** Identity of the edit target a test result belongs to; editing any of
+ *  these fields invalidates the shown result. */
+String testEditKey() {
+return Config.providerName + "|" + Config.type + "|" + Config.baseUrl
++ "|" + Config.model + "|" + Config.apiKey.hashCode();
+}
+
+/** Test the edit target's connection. The state lives on the row itself
+ *  (测试中… → ✓/✗ result, kept until the target changes) because a toast
+ *  alone fades long before a slow provider times out; the toasts are the
+ *  secondary signal and hold until the result replaces them. Parameters
+ *  are snapshotted so moving focus mid-test cannot test the wrong
+ *  provider, and it runs on its own thread, not the shared io queue. */
+void startTestConnection() {
+if (testRunning) { toast("正在测试，等结果出来再测"); return; }
+testStateKey = testEditKey();
+if (Config.baseUrl.trim().isEmpty()) {
+testStateText = "✗ 先填 Base URL 再测试";
+renderSettings();
+return;
+}
+final String providerName = Config.providerName, baseUrl = Config.baseUrl.trim();
+final String model = Config.model, apiKey = Config.apiKey;
+final boolean ollama = Config.isOllama();
+testRunning = true;
+testStateText = "测试中…";
+renderSettings();
+toast("正在测试连接：" + providerName + "…", 25000);
+final long t0 = System.currentTimeMillis();
+new Thread(() -> {
+String result = OllamaClient.testConnection(baseUrl, apiKey, ollama, providerName, model);
+long secs10 = (System.currentTimeMillis() - t0 + 50) / 100;
+String full = result + " · " + (secs10 / 10) + "." + (secs10 % 10) + "s";
+ui.post(() -> {
+testRunning = false;
+testStateText = full;
+if (settingsOpen) renderSettings();
+toast(full, 7000);
 });
+}, "test-connection").start();
 }
 
 void editSettingField(final int row) {
@@ -2640,7 +2747,28 @@ renderSettings();
 .show();
 }
 
-boolean handleSettingsKey(int code) {
+/** Rows where holding ←/→ is a numeric adjustment (font size, split, …)
+ *  rather than a toggle or a cycle through options/models. */
+boolean isAdjustRow() {
+return settingsFocus == 14 || settingsFocus == 27 || settingsFocus == 17
+|| settingsFocus == 18 || settingsFocus == ROW_EDIT_PRIORITY;
+}
+
+boolean handleSettingsKey(int code, int repeat) {
+if (repeat > 0) {
+// Held-key repeats fire many times a second. Toggles and cycles must
+// act once per press: holding OK used to flap a model on/off (each
+// flap reshuffled the pool list), holding ←/→ spun through models.
+// Navigation/adjustment repeats are throttled so a backlog of queued
+// repeats cannot keep scrolling after the key is released.
+boolean nav = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
+boolean adjust = (code == KeyEvent.KEYCODE_DPAD_LEFT
+|| code == KeyEvent.KEYCODE_DPAD_RIGHT) && isAdjustRow();
+if (!nav && !adjust) return true;
+long now = System.currentTimeMillis();
+if (now - lastSettingsRepeatAt < 110) return true;
+lastSettingsRepeatAt = now;
+}
 switch (code) {
 case KeyEvent.KEYCODE_DPAD_DOWN:
 moveSettingsFocus(1); return true;
@@ -2793,16 +2921,12 @@ enterSubPage(2);
 || settingsFocus == ROW_EDIT_ENTRY || settingsFocus == ROW_EDIT_TYPE
 || settingsFocus == ROW_EDIT_PRIORITY
 || (settingsFocus >= 13 && settingsFocus <= 20) || settingsFocus == 27) {
-handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT);
+handleSettingsKey(KeyEvent.KEYCODE_DPAD_RIGHT, 0);
 } else if ((settingsFocus >= ROW_EDIT_URL && settingsFocus <= ROW_EDIT_KEY)
 || (settingsFocus >= 21 && settingsFocus <= 24)) {
 editSettingField(settingsFocus);
 } else if (settingsFocus == ROW_EDIT_TEST) {
-toast("正在测试连接…");
-io.execute(() -> {
-String result = OllamaClient.testConnection();
-ui.post(() -> toast(result));
-});
+startTestConnection();
 } else if (settingsFocus == 25) {
 saveNasPrefs();
 scanNas(true);
@@ -2958,7 +3082,7 @@ renderPara(true);
 int code = e.getKeyCode();
 if (e.getAction() == KeyEvent.ACTION_DOWN) pokeFooter();
 if (settingsOpen && e.getAction() == KeyEvent.ACTION_DOWN) {
-return handleSettingsKey(code);
+return handleSettingsKey(code, e.getRepeatCount());
 }
 if (settingsOpen && e.getAction() == KeyEvent.ACTION_UP) {
 // swallow key-up too, otherwise left/right leak into the reader (e.g. opening TOC)
