@@ -259,7 +259,7 @@ String nasHost = "192.168.6.3:5005", nasPath = "/books", nasUser = "", nasPass =
 String nasStatus = "";
 boolean rightManuallyScrolled = false;
 int settingsFocus = 0;
-TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta;
+TextView footerHints, footerPos, sectionTitle, paraText, rightText, toastText, readerMeta, readerPos;
 TextView settingsTitle, settingsHint;
 View progressTrack, progressFill;
 LinearLayout footerBar;
@@ -282,7 +282,7 @@ int focusIdx = 0, para = 0, sent = 0, tab = 0;
 Article art;
 String currentExplanation = "";
 boolean explanationDone = false;
-String currentSourceLabel = ""; // who generated currentExplanation, for the AI header
+String currentSourceLabel = ""; // who generated currentExplanation, for the AI pane's bottom-right status
 int generation = 0;
 long okDownAt = 0;
 boolean okDownInReader = false;
@@ -515,6 +515,15 @@ paraText.setIncludeFontPadding(false);
 paraText.setPadding(dp(10), dp(18), dp(10), dp(40));
 paraScroll.addView(paraText);
 left.addView(paraScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+// Page position sits at the reading pane's own bottom-right, not the
+// screen footer (which is under the AI pane).
+LinearLayout readerFoot = new LinearLayout(this);
+readerFoot.setPadding(0, dp(8), 0, 0);
+readerFoot.addView(new View(this), lp(0, 1, 1));
+readerPos = tv("", 15, MUTED);
+readerPos.setSingleLine(true);
+readerFoot.addView(readerPos);
+left.addView(readerFoot);
 readerView.addView(left, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, splitLeft));
 
 View divider = new View(this);
@@ -533,13 +542,6 @@ tabViews[i].setGravity(Gravity.CENTER);
 tabViews[i].setPadding(dp(18), dp(8), dp(18), dp(8));
 tabs.addView(tabViews[i]);
 }
-View tabSpacer = new View(this);
-tabs.addView(tabSpacer, lp(0, 1, 1));
-poolStatus = tv("", 13, DIM);
-poolStatus.setSingleLine(true);
-poolStatus.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-poolStatus.setMaxWidth(dp(300));
-tabs.addView(poolStatus);
 right.addView(tabs);
 loadingView = new LoadingView(this);
 loadingView.setVisibility(View.GONE);
@@ -555,6 +557,17 @@ rightText.setIncludeFontPadding(false);
 rightText.setPadding(dp(8), dp(6), dp(8), dp(40));
 rightScroll.addView(rightText);
 right.addView(rightScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+// AI generation info (model / 生成中 / 预取) at the AI pane's bottom-right,
+// mirroring the page position on the left; the tab row stays clean.
+LinearLayout aiFoot = new LinearLayout(this);
+aiFoot.setPadding(0, dp(8), 0, 0);
+aiFoot.addView(new View(this), lp(0, 1, 1));
+poolStatus = tv("", 13, DIM);
+poolStatus.setSingleLine(true);
+poolStatus.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+poolStatus.setMaxWidth(dp(640));
+aiFoot.addView(poolStatus);
+right.addView(aiFoot);
 readerView.addView(right, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - splitLeft));
 rightPane.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
 if (aiFullscreen && aiPanelOn) {
@@ -1046,7 +1059,7 @@ String cachedExplanation(int p, int s) {
 CacheDb.Entry e = cachedEntry(p, s);
 return e == null ? null : e.body;
 }
-/** "deepseek-v4.1-flash 生成 · 8.2s" for the AI header; old cache entries
+/** "deepseek-v4.1-flash 生成 · 8.2s" for the AI status line; old cache entries
  *  without provenance say so instead of guessing a model. */
 String sourceLabel(String provider, String model, long durMs) {
 String who = model != null && !model.isEmpty() ? model
@@ -1160,8 +1173,10 @@ paraScroll.smoothScrollTo(0, Math.max(0, y));
 }
 });
 renderFocus();
-footerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
+readerPos.setText("第 " + (para + 1) + " / " + art.paras.size() + " 段 · 第 "
 + (sent + 1) + " / " + p.sentences.size() + " 句");
+// footerPos is shelf-only now; don't leave the shelf status under the AI pane.
+if (footerPos != null) footerPos.setText("");
 prefs.edit().putInt(art.id + ":para", para).putInt(art.id + ":sent", sent).putLong(art.id + ":last", System.currentTimeMillis()).apply();
 renderTabs();
 if (explainNow) scheduleExplain();
