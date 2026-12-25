@@ -603,26 +603,34 @@ footerPos = tv("", 16, TEXT);
 footer.addView(footerPos);
 root.addView(footer);
 
-// settings overlay
+// settings overlay. Panel size adapts to the screen: a fixed 520dp scroll
+// area made the panel ~673dp tall, taller than a 540dp-logical-height TV,
+// so the panel bottom (and the last rows, e.g. 精读语言) was clipped by
+// the screen and no amount of inner scrolling could reveal it. The scroll
+// area now takes whatever height the panel actually has.
 settingsView = new LinearLayout(this);
 settingsView.setOrientation(LinearLayout.VERTICAL);
 settingsView.setBackground(bg(PANEL, dp(20), LINE));
-settingsView.setPadding(dp(40), dp(32), dp(40), dp(32));
+settingsView.setPadding(dp(40), dp(24), dp(40), dp(24));
 settingsView.setVisibility(View.GONE);
 settingsTitle = tv("设置", 30, TEXT);
 settingsTitle.setTypeface(Typeface.DEFAULT_BOLD);
 settingsView.addView(settingsTitle);
 settingsHint = tv("", 15, MUTED);
-settingsHint.setPadding(0, dp(8), 0, dp(20));
+settingsHint.setPadding(0, dp(8), 0, dp(14));
 settingsView.addView(settingsHint);
 settingsRows = new LinearLayout(this);
 settingsRows.setOrientation(LinearLayout.VERTICAL);
 settingsScroll = new ScrollView(this);
 settingsScroll.setVerticalScrollBarEnabled(false);
 settingsScroll.addView(settingsRows);
-settingsView.addView(settingsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(520), 0));
-FrameLayout.LayoutParams settingsLp = new FrameLayout.LayoutParams(dp(860),
-ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+settingsView.addView(settingsScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+int screenWdp = (int) (dm.widthPixels / dm.density);
+int screenHdp = (int) (dm.heightPixels / dm.density);
+int panelW = dp(Math.min(880, Math.max(320, screenWdp - 64)));
+int panelH = dp(Math.min(800, Math.max(340, screenHdp - 96)));
+FrameLayout.LayoutParams settingsLp = new FrameLayout.LayoutParams(panelW, panelH, Gravity.CENTER);
 content.addView(settingsView, settingsLp);
 
 tocView = new LinearLayout(this);
@@ -2191,15 +2199,16 @@ toast("打开失败：" + e.getMessage());
 static final String[] SETTING_LABELS = {"", "", "", "", "", "", "",
 "", "", "", "", "", "",
 "AI 右侧面板", "原文字号", "字体", "主题", "行距", "分屏比例", "预取深度", "精读语言",
-"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "保存并关闭", "AI 字号", "生成统计"};
+"NAS 地址", "NAS 文件夹", "NAS 账号", "NAS 密码", "扫描 NAS 书库", "", "AI 字号", "生成统计"};
 
-// Settings main page is just three submenu entries plus save; each
-// submenu holds its own rows. Row ids stay global so actions/labels
-// are shared across pages.
+// Settings main page is just three submenu entries; each submenu holds
+// its own rows. There is no save button: every change applies and
+// persists immediately, Back/Menu just closes. Row ids stay global so
+// actions/labels are shared across pages.
 static final int ROW_POOL_ENTRY = -1;
 static final int ROW_READING_ENTRY = -2;
 static final int ROW_NAS_ENTRY = -3;
-static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY, ROW_READING_ENTRY, ROW_NAS_ENTRY, 26};
+static final int[] SETTINGS_MAIN_ROWS = {ROW_POOL_ENTRY, ROW_READING_ENTRY, ROW_NAS_ENTRY};
 static final int[] SETTINGS_READING_ROWS = {13, 14, 27, 15, 16, 17, 18, 19, 20};
 static final int[] SETTINGS_NAS_ROWS = {21, 22, 23, 24, 25};
 // Editor rows live far away from preset indices: preset rows are
@@ -2403,7 +2412,7 @@ case 28: {
 int total = cache.generationOkTotal();
 return total == 0 ? "暂无记录 ›" : "共 " + total + " 次 ›";
 }
-default: return "OK 保存";
+default: return "";
 }
 }
 
@@ -2501,7 +2510,7 @@ settingsHint.setText(settingsInStats
 ? "↑↓ 查看 OK 刷新 返回 回到模型池。只统计 v0.12.9 之后的新生成，旧缓存没有来源记录。"
 : settingsInPool
 ? "上面勾选启用；点哪家下面就编辑哪家，Key 和优先级都在下面调。Key 只存在电视本地。"
-: "↑↓ 选择 ←→ 切换选项 OK 进入/编辑 返回 保存并关闭。");
+: "↑↓ 选择 ←→ 切换选项 OK 进入/编辑 返回 关闭，改动即时生效。");
 }
 if (settingsInStats) { renderStatsPage(); return; }
 settingsRows.removeAllViews();
@@ -2930,8 +2939,6 @@ startTestConnection();
 } else if (settingsFocus == 25) {
 saveNasPrefs();
 scanNas(true);
-} else if (settingsFocus == 26) {
-closeSettings(true);
 }
 return true;
 case KeyEvent.KEYCODE_BACK:
