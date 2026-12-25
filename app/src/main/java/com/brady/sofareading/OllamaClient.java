@@ -347,8 +347,15 @@ return "✓ 连接成功：" + who + (model == null || model.isEmpty() ? "" : " 
 if (!ollama && (code == 404 || code == 405)) {
 return chatTest(baseUrl, apiKey, who, model);
 }
-if (code == 401 || code == 403) {
-return "✗ " + who + " 连接失败：API Key 无效或无权限（HTTP " + code + "）";
+if (code == 401) {
+return "✗ " + who + " 连接失败：API Key 无效（HTTP 401）" + readErrorSnippet(conn);
+}
+if (code == 403) {
+// 403 is not a bad key (that is 401): Groq/Gemini-style providers
+// refuse the request itself, usually the exit IP/region (direct
+// mainland exit, or a datacenter-flagged proxy node).
+return "✗ " + who + " 请求被拒（HTTP 403，多半是电视的出口 IP/地区被拦，"
++ "不是 Key 问题；检查电视代理是否在跑、换个节点）" + readErrorSnippet(conn);
 }
 if (code == 404) return "✗ " + who + " 连接失败：接口不存在，Base URL 可能填错（HTTP 404）";
 if (code == 429) return "⚠ " + who + " 已连通但被限流（HTTP 429，额度或频率受限）";
@@ -401,13 +408,13 @@ return "✓ 连接成功：" + who + " / " + model + "（实际调用验证）";
 }
 return "⚠ " + who + " 返回了 200 但没有生成内容：" + errorSnippet(resp);
 }
-String err = "";
-try {
-InputStream es = conn.getErrorStream();
-if (es != null) err = errorSnippet(readCapped(es, 64 * 1024));
-} catch (Exception ignored) {}
-if (code == 401 || code == 403) {
-return "✗ " + who + " 连接失败：API Key 无效或无权限（HTTP " + code + "）" + err;
+String err = readErrorSnippet(conn);
+if (code == 401) {
+return "✗ " + who + " 连接失败：API Key 无效（HTTP 401）" + err;
+}
+if (code == 403) {
+return "✗ " + who + " 请求被拒（HTTP 403，多半是电视的出口 IP/地区被拦，"
++ "不是 Key 问题；检查电视代理是否在跑、换个节点）" + err;
 }
 if (code == 429) return "⚠ " + who + " 模型可用但被限流（HTTP 429，额度或频率受限）" + err;
 if (code >= 500) return "✗ " + who + " 服务器错误（HTTP " + code + "），稍后再试" + err;
@@ -418,6 +425,14 @@ return connError(who, e);
 } finally {
 if (conn != null) conn.disconnect();
 }
+}
+
+private static String readErrorSnippet(HttpURLConnection conn) {
+try {
+InputStream es = conn.getErrorStream();
+if (es != null) return errorSnippet(readCapped(es, 64 * 1024));
+} catch (Exception ignored) {}
+return "";
 }
 
 /** Short human tail for an error body: JSON error.message when present,
