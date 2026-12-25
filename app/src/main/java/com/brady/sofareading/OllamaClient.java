@@ -305,10 +305,18 @@ if (!cancelled) listener.onDone(full.toString());
 
 /** Blocking connection test against a snapshotted edit target (the user
  *  may move focus while it runs). Returns a human-readable result that
- *  names the provider, so a late result is never ambiguous. On HTTP 200
- *  it also checks the model list actually contains the configured model:
- *  a reachable endpoint with a mistyped model name otherwise only fails
- *  later, mid-reading. */
+ *  names the provider, so a late result is never ambiguous.
+ *
+ *  First pass is the model list (Ollama /api/tags, OpenAI /models): a hit
+ *  proves reachability + key + model name without spending quota. But a
+ *  miss is NOT proof the model name is wrong — Zhipu's /models lists only
+ *  its paid flagship models and omits every free flash model, so
+ *  glm-4.7-flash "not found" there is a false alarm while chat works
+ *  (seen on the TV 2026-12-25). Some providers have no /models at all.
+ *  So for OpenAI-type providers a list miss (or 404/405) falls through
+ *  to one real minimal chat call, which is the only verdict that counts.
+ *  Ollama's tag list is authoritative (a missing model needs a pull),
+ *  so it keeps the warning. */
 public static String testConnection(String baseUrl, String apiKey, boolean ollama,
 String providerName, String model) {
 String who = providerName == null || providerName.isEmpty() ? "这家" : providerName;
@@ -328,10 +336,16 @@ if (code == 200) {
 if (model != null && !model.isEmpty()) {
 String body = readCapped(conn.getInputStream(), 512 * 1024);
 if (!body.isEmpty() && !body.contains(model)) {
-return "⚠ " + who + " 连通了，但模型列表里没找到 " + model + "（模型名可能填错）";
+if (ollama) {
+return "⚠ " + who + " 连通了，但本地没装 " + model + "（先 ollama pull 这个模型）";
+}
+return chatTest(baseUrl, apiKey, who, model);
 }
 }
 return "✓ 连接成功：" + who + (model == null || model.isEmpty() ? "" : " / " + model);
+}
+if (!ollama && (code == 404 || code == 405)) {
+return chatTest(baseUrl, apiKey, who, model);
 }
 if (code == 401 || code == 403) {
 return "✗ " + who + " 连接失败：API Key 无效或无权限（HTTP " + code + "）";
@@ -340,23 +354,106 @@ if (code == 404) return "✗ " + who + " 连接失败：接口不存在，Base U
 if (code == 429) return "⚠ " + who + " 已连通但被限流（HTTP 429，额度或频率受限）";
 if (code >= 500) return "✗ " + who + " 连接失败：服务器错误（HTTP " + code + "），稍后再试";
 return "✗ " + who + " 连接失败：HTTP " + code;
-} catch (SocketTimeoutException e) {
-return "✗ " + who + " 连接失败：超时无响应（检查网络/代理，或 Base URL 是否可达）";
-} catch (UnknownHostException e) {
-return "✗ " + who + " 连接失败：域名解析不了（检查网络/代理和 Base URL）";
-} catch (ConnectException e) {
-return "✗ " + who + " 连接失败：连不上这个地址（检查 Base URL 和端口，本地服务是否在跑）";
-} catch (SSLException e) {
-return "✗ " + who + " 连接失败：TLS/证书错误（代理或 Base URL 的 https 可能有问题）";
-} catch (MalformedURLException e) {
-return "✗ " + who + " 连接失败：Base URL 格式不对（要带 https:// 或 http://）";
 } catch (Exception e) {
-String msg = e.getMessage();
-return "✗ " + who + " 连接失败：" + (msg == null || msg.isEmpty()
-? e.getClass().getSimpleName() : msg);
+return connError(who, e);
 } finally {
 if (conn != null) conn.disconnect();
 }
+}
+
+/** One real minimal chat completion (16 tokens) as the tiebreaker when
+ *  the model list cannot vouch for the configured model. Costs one
+ *  request of quota, only on an explicit test tap. */
+private static String chatTest(String baseUrl, String apiKey, String who, String model) {
+if (model == null || model.isEmpty()) {
+return "⚠ " + who + " 连通了，但还没填模型名";
+}
+HttpURLConnection conn = null;
+try {
+JSONObject body = new JSONObject();
+body.put("model", model);
+body.put("stream", false);
+body.put("max_tokens", 16);
+body.put("messages", new JSONArray().put(
+new JSONObject().put("role", "user").put("content", "hi")));
+if (baseUrl.contains("bigmodel.cn")) {
+body.put("thinking", new JSONObject().put("type", "disabled"));
+}
+URL url = new URL(baseUrl.replaceAll("/+$", "") + "/chat/completions");
+conn = (HttpURLConnection) url.openConnection();
+conn.setConnectTimeout(7000);
+conn.setReadTimeout(30000);
+conn.setRequestMethod("POST");
+conn.setDoOutput(true);
+conn.setRequestProperty("User-Agent", "SofaReading (Android TV)");
+conn.setRequestProperty("Content-Type", "application/json");
+if (apiKey != null && !apiKey.isEmpty()) {
+conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+}
+try (OutputStream os = conn.getOutputStream()) {
+os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+}
+int code = conn.getResponseCode();
+if (code == 200) {
+String resp = readCapped(conn.getInputStream(), 64 * 1024);
+if (resp.contains("\"choices\"")) {
+return "✓ 连接成功：" + who + " / " + model + "（实际调用验证）";
+}
+return "⚠ " + who + " 返回了 200 但没有生成内容：" + errorSnippet(resp);
+}
+String err = "";
+try {
+InputStream es = conn.getErrorStream();
+if (es != null) err = errorSnippet(readCapped(es, 64 * 1024));
+} catch (Exception ignored) {}
+if (code == 401 || code == 403) {
+return "✗ " + who + " 连接失败：API Key 无效或无权限（HTTP " + code + "）" + err;
+}
+if (code == 429) return "⚠ " + who + " 模型可用但被限流（HTTP 429，额度或频率受限）" + err;
+if (code >= 500) return "✗ " + who + " 服务器错误（HTTP " + code + "），稍后再试" + err;
+return "✗ " + who + " 连通了，但模型 " + model + " 调用失败（HTTP " + code
++ "，模型名可能填错或账号无此模型权限）" + err;
+} catch (Exception e) {
+return connError(who, e);
+} finally {
+if (conn != null) conn.disconnect();
+}
+}
+
+/** Short human tail for an error body: JSON error.message when present,
+ *  else a capped raw snippet. Never includes the request/key. */
+private static String errorSnippet(String body) {
+if (body == null || body.trim().isEmpty()) return "";
+try {
+JSONObject err = new JSONObject(body).optJSONObject("error");
+if (err != null) {
+String msg = err.optString("message", "");
+if (!msg.isEmpty()) return "：" + (msg.length() > 120 ? msg.substring(0, 120) + "…" : msg);
+}
+} catch (Exception ignored) {}
+String flat = body.replaceAll("\\s+", " ").trim();
+return "：" + (flat.length() > 120 ? flat.substring(0, 120) + "…" : flat);
+}
+
+private static String connError(String who, Exception e) {
+if (e instanceof SocketTimeoutException) {
+return "✗ " + who + " 连接失败：超时无响应（检查网络/代理，或 Base URL 是否可达）";
+}
+if (e instanceof UnknownHostException) {
+return "✗ " + who + " 连接失败：域名解析不了（检查网络/代理和 Base URL）";
+}
+if (e instanceof ConnectException) {
+return "✗ " + who + " 连接失败：连不上这个地址（检查 Base URL 和端口，本地服务是否在跑）";
+}
+if (e instanceof SSLException) {
+return "✗ " + who + " 连接失败：TLS/证书错误（代理或 Base URL 的 https 可能有问题）";
+}
+if (e instanceof MalformedURLException) {
+return "✗ " + who + " 连接失败：Base URL 格式不对（要带 https:// 或 http://）";
+}
+String msg = e.getMessage();
+return "✗ " + who + " 连接失败：" + (msg == null || msg.isEmpty()
+? e.getClass().getSimpleName() : msg);
 }
 
 private static String readCapped(InputStream in, int cap) {
