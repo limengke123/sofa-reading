@@ -351,7 +351,11 @@ public class Epub {
     }
 
     static List<String> splitSentencesBase(String text) {
-        String t = text.replaceAll("\\s+", " ").trim();
+        // French typography puts narrow/no-break spaces before punctuation
+        // and inside « »; normalize them so the scan below sees plain spaces.
+        String t = text.replace("\u200B", "").replace("\uFEFF", "")
+                .replaceAll("[\\u00A0\\u2000-\\u200A\\u202F\\u205F]+", " ")
+                .replaceAll("\\s+", " ").trim();
         // Shield every dot inside an abbreviation (e.g. -> e\u0001g\u0001)
         Matcher ab = ABBREV.matcher(t);
         StringBuffer shielded = new StringBuffer();
@@ -362,23 +366,145 @@ public class Epub {
         ab.appendTail(shielded);
         String shield = shielded.toString().replaceAll("(\\d)\\.(\\d)", "$1\u0001$2");
         List<String> out = new ArrayList<>();
-        Matcher m = Pattern.compile(
-                "[^.!?。！？…]+[.!?。！？…]+(?:\\s*[\"'”’»›）)】」』])*|[^.!?。！？…]+$")
-                .matcher(shield);
-        while (m.find()) {
-            String s = m.group().replace('\u0001', '.').trim();
-            if (s.isEmpty()) continue;
-            // A closing guillemet after the full stop (« Bonjour. ») belongs
-            // to the previous sentence, not the next one.
-            if ((s.startsWith("»") || s.startsWith("›")) && !out.isEmpty()) {
-                int last = out.size() - 1;
-                out.set(last, out.get(last) + " " + s);
+        int n = shield.length(), start = 0, i = 0;
+        while (i < n) {
+            if (".!?。！？…".indexOf(shield.charAt(i)) < 0) { i++; continue; }
+            // Consume the whole terminal cluster. An ellipsis may be
+            // "...", "…", "……" or spaced ". . ." (Chicago/French style):
+            // the spaces between its dots belong to the cluster, otherwise
+            // every dot becomes its own "sentence" and navigation stops on
+            // each one. A trailing ellipsis after ! ? 。 joins that cluster
+            // too ("What? . . ."), never standing alone.
+            int j = i, dots = 0, ellipses = 0;
+            boolean bang = false, cjkStop = false;
+            while (j < n) {
+                char d = shield.charAt(j);
+                if (d == '.') { dots++; j++; }
+                else if (d == '…') { ellipses++; j++; }
+                else if (d == '!' || d == '?' || d == '！' || d == '？') { bang = true; j++; }
+                else if (d == '。') { cjkStop = true; j++; }
+                else if (d == ' ' && j + 1 < n
+                        && (shield.charAt(j + 1) == '.' || shield.charAt(j + 1) == '…')
+                        && (dots + ellipses > 0 || bang || cjkStop)) j++;
+                else break;
+            }
+            // Closing quotes/brackets after the cluster (« Bonjour. »,
+            // “Wait...”) belong to this sentence, not the next one.
+            int k = j;
+            while (k < n) {
+                int save = k;
+                while (k < n && shield.charAt(k) == ' ') k++;
+                if (k < n && "\"'”’»›）)】」』]}".indexOf(shield.charAt(k)) >= 0) k++;
+                else { k = save; break; }
+            }
+            boolean ellipsis = ellipses > 0 || dots >= 2;
+            boolean terminal;
+            if (cjkStop) terminal = true;
+            else if (bang) {
+                // « Viens ! » dit-elle. / “Go!” she said. — a lowercase
+                // attribution after ! ? continues the same sentence.
+                terminal = !nextMeaningfulIsLowercase(shield, k);
+            } else if (!ellipsis) terminal = true; // a single full stop
+            else terminal = ellipsisEndsSentence(shield, start, k);
+            // A punctuation-only fragment ("...", "— ...") or a bare list
+            // marker / initials ("7.", "J. R. R.") never stands alone as a
+            // reading unit while more text follows; it attaches forward.
+            if (terminal && k < n) {
+                String seg = shield.substring(start, k).trim();
+                if (!containsLetterOrDigit(seg)
+                        || seg.matches("\\d{1,3}[.)]")
+                        || seg.matches("(?:\\p{Lu}\\.(?:\\s+|$))+")) terminal = false;
+            }
+            if (terminal) {
+                addSentence(out, shield.substring(start, k));
+                start = k;
+                while (start < n && shield.charAt(start) == ' ') start++;
+                i = start;
             } else {
-                out.add(s);
+                i = j; // keep accumulating; closers hold no terminal chars
+            }
+        }
+        if (start < n) {
+            String rest = shield.substring(start).trim();
+            if (!rest.isEmpty()) {
+                if (!containsLetterOrDigit(rest) && !out.isEmpty()) {
+                    int last = out.size() - 1;
+                    out.set(last, out.get(last) + " " + rest.replace('\u0001', '.'));
+                } else addSentence(out, rest);
             }
         }
         if (out.isEmpty() && !t.isEmpty()) out.add(t);
         return out;
+    }
+
+    private static void addSentence(List<String> out, String raw) {
+        String s = raw.replace('\u0001', '.').trim();
+        if (s.isEmpty()) return;
+        // A closing guillemet that somehow starts a segment belongs to the
+        // previous sentence, not this one.
+        if ((s.startsWith("»") || s.startsWith("›")) && !out.isEmpty()) {
+            int last = out.size() - 1;
+            out.set(last, out.get(last) + " " + s);
+        } else out.add(s);
+    }
+
+    private static boolean containsLetterOrDigit(String s) {
+        for (int i = 0; i < s.length(); i++)
+            if (Character.isLetterOrDigit(s.charAt(i))) return true;
+        return false;
+    }
+
+    private static boolean isCjk(char c) {
+        return (c >= 0x3040 && c <= 0x30FF)   // kana
+                || (c >= 0x3400 && c <= 0x4DBF)
+                || (c >= 0x4E00 && c <= 0x9FFF) // han
+                || (c >= 0xAC00 && c <= 0xD7AF) // hangul
+                || (c >= 0xF900 && c <= 0xFAFF);
+    }
+
+    /** True when the next word after position {@code from} starts lowercase
+     *  (dialogue attribution: dit-elle, she said, gritó). */
+    private static boolean nextMeaningfulIsLowercase(String s, int from) {
+        int p = from;
+        while (p < s.length() && s.charAt(p) == ' ') p++;
+        return p < s.length() && Character.isLowerCase(s.charAt(p));
+    }
+
+    /**
+     * An ellipsis is a pause, not automatically a full stop. It ends the
+     * sentence only when what follows starts a new one: end of paragraph,
+     * or a capital/digit (possibly behind an opening quote or dialogue
+     * dash). A lowercase or CJK continuation ("Je... je ne sais pas",
+     * "我……我不知道", "« ... » dit-elle") keeps the whole sentence as one
+     * reading unit instead of leaving a fragment to dissect. English "I"
+     * is capitalized mid-sentence, so "I... I think" continues too.
+     * A leading/standalone ellipsis (no letters yet) attaches forward.
+     */
+    private static boolean ellipsisEndsSentence(String s, int segStart, int afterClosers) {
+        if (!containsLetterOrDigit(s.substring(segStart, afterClosers))) return false;
+        int p = afterClosers;
+        while (p < s.length() && s.charAt(p) == ' ') p++;
+        if (p >= s.length()) return true;
+        if (",;:、，；：!?！？。".indexOf(s.charAt(p)) >= 0) return false;
+        int q = p;
+        while (q < s.length()
+                && " \"'“‘«‹([{（【「『—–-¿¡*_".indexOf(s.charAt(q)) >= 0) q++;
+        if (q >= s.length()) return true;
+        char first = s.charAt(q);
+        if (Character.isLowerCase(first) || isCjk(first)) return false;
+        if (Character.isDigit(first)) {
+            // "about... 3.5 million" continues; only a list marker
+            // ("...”) 7. You defend...") starts a new unit at a digit.
+            int r = q;
+            while (r < s.length() && Character.isDigit(s.charAt(r))) r++;
+            return r < s.length() && (s.charAt(r) == '.' || s.charAt(r) == ')')
+                    && r - q <= 3
+                    && (r + 1 >= s.length() || s.charAt(r + 1) == ' ');
+        }
+        if (first == 'I' && (q + 1 >= s.length()
+                || !Character.isLetter(s.charAt(q + 1))
+                || s.charAt(q + 1) == '\'' || s.charAt(q + 1) == '’')) return false;
+        return true;
     }
 
 

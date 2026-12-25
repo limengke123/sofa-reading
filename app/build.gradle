@@ -13,8 +13,8 @@ android {
         applicationId "com.brady.sofareading"
         minSdk 26
         targetSdk 34
-        versionCode 67
-        versionName "0.13.11"
+        versionCode 68
+        versionName "0.13.12"
         ndk { abiFilters "armeabi-v7a" }
     }
     signingConfigs {
